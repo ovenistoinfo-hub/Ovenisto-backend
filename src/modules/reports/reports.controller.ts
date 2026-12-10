@@ -18,6 +18,7 @@ import {
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from '../stock/autoExpiry.js';
 import { getActiveBalances } from '../cash-settlement/cash-settlement.service.js';
+import { orderCustomerKey } from '../customer/customer.stats.js';
 import { toDealForPricing } from '../deals/deal.revalidate.js';
 import { computeOrderDiscount } from '../deals/deal.pricing.js';
 
@@ -2457,7 +2458,7 @@ export const getCashSettlementTrends = asyncHandler(async (req: Request, res: Re
  * is the filterable, date-ranged version, same relationship `getCashSettlementTrends` has to
  * `getDashboard`'s live `cashHub` snapshot.
  *
- * "Who counts as a customer" mirrors `customer.controller.ts`'s `getCustomerStatsMap` dedup key
+ * "Who counts as a customer" mirrors `customer.stats.ts`'s `orderCustomerKey` dedup key
  * exactly (customerId > clean phone (7+ digits, not a dummy placeholder) > lower-cased name),
  * because `Customer` rows and `Order.customerId` can both be missing/inconsistent for
  * historical orders — an order with no name or the literal "walk-in" name is excluded, same as
@@ -2470,11 +2471,8 @@ export const getCashSettlementTrends = asyncHandler(async (req: Request, res: Re
  * chain-wide with no reliable `outletId` (see root CLAUDE.md's Outlet Scoping section), so this
  * scopes via `Order.outletId` like every other Deal/Customer-adjacent report in this file.
  */
-export const getCustomerAnalytics = asyncHandler(async (req: Request, res: Response) => {
-  const from = req.query.from as string;
-  const to = req.query.to as string;
+export async function buildCustomerAnalytics(from: string, to: string, scope: string | undefined) {
   const { gte, lte } = parseDateRange(from, to);
-  const scope = resolveOutletScope(req) ?? undefined;
   const outletFilter = scope ? { outletId: scope } : {};
 
   const orders = await prisma.order.findMany({
@@ -2482,22 +2480,13 @@ export const getCustomerAnalytics = asyncHandler(async (req: Request, res: Respo
     select: { customerId: true, customerName: true, phone: true, total: true, createdAt: true },
   });
 
-  const keyOf = (o: { customerId: string | null; customerName: string | null; phone: string | null }): string | null => {
-    if (!o.customerName || o.customerName.toLowerCase() === 'walk-in') return null;
-    if (o.customerId) return `id:${o.customerId}`;
-    const cleanPhone = o.phone ? o.phone.replace(/\D/g, '') : '';
-    const isDummy = !cleanPhone || cleanPhone === '00000000000' || cleanPhone === '11111111111' || cleanPhone === '12345678901';
-    if (!isDummy && cleanPhone.length >= 7) return `phone:${cleanPhone}`;
-    return `name:${o.customerName.toLowerCase().trim()}`;
-  };
-
   interface CustAgg {
     key: string; customerId: string | null; name: string; firstOrderAt: Date;
     ordersInRange: number; spentInRange: number;
   }
   const byKey = new Map<string, CustAgg>();
   for (const o of orders) {
-    const key = keyOf(o);
+    const key = orderCustomerKey(o);
     if (!key) continue;
     let agg = byKey.get(key);
     if (!agg) {
@@ -2548,21 +2537,25 @@ export const getCustomerAnalytics = asyncHandler(async (req: Request, res: Respo
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
 
-  res.json(
-    ApiResponse.success({
-      from,
-      to,
-      totalCustomersActive: activeInRange.length,
-      newCustomers: newCustomers.length,
-      returningCustomers: returningCustomers.length,
-      totalOrders,
-      totalRevenue,
-      avgOrderValue,
-      repeatRatePct: activeInRange.length > 0 ? Math.round((returningCustomers.length / activeInRange.length) * 100) : 0,
-      topCustomers,
-      trend,
-    })
-  );
+  return {
+    from,
+    to,
+    totalCustomersActive: activeInRange.length,
+    newCustomers: newCustomers.length,
+    returningCustomers: returningCustomers.length,
+    totalOrders,
+    totalRevenue,
+    avgOrderValue,
+    repeatRatePct: activeInRange.length > 0 ? Math.round((returningCustomers.length / activeInRange.length) * 100) : 0,
+    topCustomers,
+    trend,
+  };
+}
+
+export const getCustomerAnalytics = asyncHandler(async (req: Request, res: Response) => {
+  const from = req.query.from as string;
+  const to = req.query.to as string;
+  res.json(ApiResponse.success(await buildCustomerAnalytics(from, to, resolveOutletScope(req) ?? undefined)));
 });
 
 /**

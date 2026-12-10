@@ -7,62 +7,13 @@ import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { parseDateRange } from '../reports/reports.helpers.js';
+import { resolveOutletScope } from '../../middleware/outletScope.js';
+import { segmentOf, isSegment } from '../crm/crm.helpers.js';
+import { loadCrmConfig } from '../crm/crm.service.js';
+import { dedupeCustomers, getCustomerStatsMap, pickCustomerStat } from './customer.stats.js';
 
-/**
- * `gte`/`lte` are optional — when given, stats are scoped to just that window (Orders/Total
- * Spent/Due FOR THAT PERIOD, not lifetime) instead of every order ever placed. Added so the
- * Customers page can align with the Dashboard's date-ranged "Customer Analytics" section
- * (`reports.controller.ts`'s `getCustomerAnalytics`) — previously this always scanned the
- * customer's entire order history with no way to ask "what did they spend this month".
- */
-async function getCustomerStatsMap(gte?: Date, lte?: Date) {
-  const orders = await prisma.order.findMany({
-    where: { status: { not: 'AWAITING_PAYMENT' }, ...(gte && lte ? { createdAt: { gte, lte } } : {}) },
-    select: {
-      customerId: true,
-      customerName: true,
-      phone: true,
-      total: true,
-      status: true,
-      paymentMethod: true,
-    },
-  });
+export { pickCustomerStat };
 
-  const map: Record<string, { totalOrders: number; totalSpent: number; outstandingDue: number }> = {};
-  for (const o of orders) {
-    if (!o.customerName || o.customerName.toLowerCase() === 'walk-in') continue;
-
-    const nameKey = `name:${o.customerName.toLowerCase().trim()}`;
-    const cleanPhone = o.phone ? o.phone.replace(/\D/g, '') : '';
-    const isDummy = !cleanPhone || cleanPhone === '00000000000' || cleanPhone === '11111111111' || cleanPhone === '12345678901';
-    const phoneKey = (!isDummy && cleanPhone.length >= 7) ? `phone:${cleanPhone}` : null;
-    const idKey = o.customerId ? `id:${o.customerId}` : null;
-
-    const key = idKey || phoneKey || nameKey;
-
-    if (!map[key]) {
-      map[key] = { totalOrders: 0, totalSpent: 0, outstandingDue: 0 };
-    }
-
-    if (phoneKey && !map[phoneKey]) map[phoneKey] = map[key];
-    if (idKey && !map[idKey]) map[idKey] = map[key];
-    // No name alias: it pointed every same-named customer at whichever order came first.
-
-    const amt = Number(o.total || 0);
-    const isCancelled = String(o.status).toLowerCase() === 'cancelled';
-    const isUnpaid = !o.paymentMethod || o.paymentMethod === 'Pending' || o.paymentMethod === 'Unpaid';
-
-    map[key].totalOrders += 1;
-    if (!isCancelled) {
-      map[key].totalSpent += amt;
-    }
-    if (!isCancelled && isUnpaid) {
-      map[key].outstandingDue += amt;
-    }
-  }
-
-  return map;
-}
 
 function formatPakistaniPhone(phone: string | null | undefined): string | null {
   if (!phone) return null;
@@ -91,24 +42,6 @@ function validateAndFormatPhone(phone: string | null | undefined, required = fal
   return `${digits.slice(0, 4)}-${digits.slice(4)}`;
 }
 
-/**
- * Which stats entry belongs to a customer: their own id, else their phone. The NAME key is only a last resort
- * for a customer with no usable phone, because two customers can share a name ("Awais" x4 on staging) and then
- * each would show the other's orders and Due.
- */
-export function pickCustomerStat<T>(c: { id: string; name: string; phone?: string | null }, statsMap?: Record<string, T>): T | null {
-  if (!statsMap) return null;
-  const cleanPhone = c.phone ? c.phone.replace(/\D/g, '') : '';
-  const isDummy = !cleanPhone || cleanPhone === '00000000000' || cleanPhone === '11111111111' || cleanPhone === '12345678901';
-  const hasUsablePhone = !isDummy && cleanPhone.length >= 7;
-  return (
-    statsMap[`id:${c.id}`] ||
-    (hasUsablePhone ? statsMap[`phone:${cleanPhone}`] : null) ||
-    (hasUsablePhone ? null : statsMap[`name:${c.name.toLowerCase().trim()}`]) ||
-    null
-  );
-}
-
 function mapCustomerWithStats(c: any, statsMap?: Record<string, any>, periodActive = false) {
   const stat = pickCustomerStat(c, statsMap);
 
@@ -126,12 +59,13 @@ function mapCustomerWithStats(c: any, statsMap?: Record<string, any>, periodActi
 }
 
 export const getCustomers = asyncHandler(async (req: Request, res: Response) => {
-  const { search, customerType, page = '1', limit = '100', from, to } = req.query as Record<string, string>;
+  const { search, customerType, segment, page = '1', limit = '100', from, to } = req.query as Record<string, string>;
+  if (segment && !isSegment(segment)) throw new ApiError('Unknown customer group', 400);
   const skip = (Number(page) - 1) * Number(limit);
 
   const where: any = {};
   if (search) {
-    const cleanSearch = search.replace(/\D/g, '');
+    const cleanSearch = search.replace(/D/g, '');
     where.OR = [
       { name: { contains: search, mode: 'insensitive' } },
       ...(cleanSearch.length >= 3 ? [{ phone: { contains: cleanSearch } }] : [{ phone: { contains: search, mode: 'insensitive' as const } }]),
@@ -140,67 +74,54 @@ export const getCustomers = asyncHandler(async (req: Request, res: Response) => 
   }
   if (customerType) where.customerType = customerType;
 
-  // Optional activity-window filter (the Dashboard's "Customer Analytics" drill-down, and
-  // Customers.tsx's own new date-range bar) -- when set, only customers with at least one order
-  // in that window are shown, and their Orders/Total Spent/Due reflect that window, not lifetime.
+  // Optional activity-window filter (Customers.tsx's date-range bar) -- when set, only customers with at least one
+  // order in that window are shown, and their Orders/Total Spent/Due reflect that window, not lifetime.
   const periodActive = Boolean(from || to);
   const range = periodActive ? parseDateRange(from, to) : null;
 
-  const [data, statsMap] = await Promise.all([
-    prisma.customer.findMany({
-      where,
-      orderBy: { name: 'asc' },
-    }),
-    getCustomerStatsMap(range?.gte, range?.lte),
+  // Branch users see the customers who ordered at their branch (Super Admin: everyone, or the picked branch).
+  const scope = resolveOutletScope(req);
+  const config = await loadCrmConfig(scope);
+  const now = new Date();
+
+  const [data, lifetimeMap, windowMap] = await Promise.all([
+    prisma.customer.findMany({ where, orderBy: { name: 'asc' } }),
+    getCustomerStatsMap(undefined, undefined, scope),
+    range ? getCustomerStatsMap(range.gte, range.lte, scope) : Promise.resolve(null),
   ]);
+  const statsMap = windowMap ?? lifetimeMap;
 
-  const deduplicatedMap = new Map<string, any>();
-  for (const c of data) {
-    const cleanPhone = c.phone ? c.phone.replace(/\D/g, '') : '';
-    const isDummy = !cleanPhone || cleanPhone === '00000000000' || cleanPhone === '11111111111' || cleanPhone === '12345678901';
-    const key = (!isDummy && cleanPhone.length >= 7)
-      ? `phone:${cleanPhone}`
-      : `name:${c.name.toLowerCase().trim()}`;
+  let uniqueList = dedupeCustomers(data);
+  // A customer added at this branch but with no order yet is still shown (createCustomer stamps outletId).
+  if (scope) uniqueList = uniqueList.filter((c) => c.outletId === scope || pickCustomerStat(c, lifetimeMap));
+  if (windowMap) uniqueList = uniqueList.filter((c) => (pickCustomerStat(c, windowMap)?.totalOrders ?? 0) > 0);
 
-    if (!deduplicatedMap.has(key)) {
-      deduplicatedMap.set(key, c);
-    } else {
-      const existing = deduplicatedMap.get(key)!;
-      if (!existing.phone && c.phone) existing.phone = c.phone;
-      if (!existing.email && c.email) existing.email = c.email;
-      if (!existing.address && c.address) existing.address = c.address;
-    }
-  }
+  // The group always comes from the lifetime stats, even when the table shows a date window.
+  const rows = uniqueList
+    .map((c) => ({ c, group: segmentOf(pickCustomerStat(c, lifetimeMap), now, config) }))
+    .filter((r) => !segment || r.group === segment);
 
-  let uniqueList = Array.from(deduplicatedMap.values());
-
-  if (periodActive) {
-    uniqueList = uniqueList.filter((c) => {
-      const cleanPhone = c.phone ? c.phone.replace(/\D/g, '') : '';
-      const isDummy = !cleanPhone || cleanPhone === '00000000000' || cleanPhone === '11111111111' || cleanPhone === '12345678901';
-      const stat = statsMap[`id:${c.id}`] ||
-        (!isDummy && cleanPhone.length >= 7 ? statsMap[`phone:${cleanPhone}`] : null) ||
-        statsMap[`name:${c.name.toLowerCase().trim()}`];
-      return !!stat && stat.totalOrders > 0;
-    });
-  }
-
-  const total = uniqueList.length;
-  const pagedList = uniqueList.slice(skip, skip + Number(limit));
+  const total = rows.length;
+  const pagedList = rows.slice(skip, skip + Number(limit));
 
   return res.json(ApiResponse.paginated(
-    pagedList.map((c) => mapCustomerWithStats(c, statsMap, periodActive)),
+    pagedList.map((r) => ({ ...mapCustomerWithStats(r.c, statsMap, periodActive), segment: r.group })),
     Number(page), Number(limit), total
   ));
 });
 
 export const getCustomer = asyncHandler(async (req: Request, res: Response) => {
-  const [c, statsMap] = await Promise.all([
+  const scope = resolveOutletScope(req);
+  const [c, statsMap, config] = await Promise.all([
     prisma.customer.findUnique({ where: { id: req.params.id } }),
-    getCustomerStatsMap(),
+    getCustomerStatsMap(undefined, undefined, scope),
+    loadCrmConfig(scope),
   ]);
   if (!c) throw new ApiError('Customer not found', 404);
-  return res.json(ApiResponse.success(mapCustomerWithStats(c, statsMap)));
+  return res.json(ApiResponse.success({
+    ...mapCustomerWithStats(c, statsMap),
+    segment: segmentOf(pickCustomerStat(c, statsMap), new Date(), config),
+  }));
 });
 
 export const createCustomer = asyncHandler(async (req: Request, res: Response) => {
@@ -234,12 +155,14 @@ export const createCustomer = asyncHandler(async (req: Request, res: Response) =
   if (existing) {
     const updated = await prisma.customer.update({
       where: { id: existing.id },
+      // An already-known customer is only completed, never overwritten: the cashier may not see who they are
+      // (another branch's customer), and renaming them from a POS form would change them everywhere. Edit via PUT.
       data: {
-        name: name.trim() || existing.name,
-        phone: formattedPhone || existing.phone,
-        email: email ? email.trim() : existing.email,
-        address: address ? address.trim() : existing.address,
-        customerType: customerType || existing.customerType,
+        name: existing.name || name.trim(),
+        phone: existing.phone || formattedPhone,
+        email: existing.email || (email ? email.trim() : null),
+        address: existing.address || (address ? address.trim() : null),
+        customerType: existing.customerType || customerType,
       },
     });
     return res.status(200).json(ApiResponse.success(mapCustomerWithStats(updated), 'Customer updated'));
@@ -252,6 +175,7 @@ export const createCustomer = asyncHandler(async (req: Request, res: Response) =
       email: email ? email.trim() : null,
       address: address ? address.trim() : null,
       customerType: customerType || 'walk-in',
+      outletId: resolveOutletScope(req), // the branch that added them, so they show there before a first order
     },
   });
   return res.status(201).json(ApiResponse.created(mapCustomerWithStats(c), 'Customer created'));

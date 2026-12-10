@@ -28,6 +28,7 @@ import { demandsRouter }  from '../modules/demands/demand.routes.js';
 import { purchaseRequestsRouter } from '../modules/purchase-requests/purchase-request.routes.js';
 import { warehouseLedgerRouter } from '../modules/warehouse-ledger/warehouse-ledger.routes.js';
 import { reportsRouter } from '../modules/reports/reports.routes.js';
+import { crmRouter } from '../modules/crm/crm.routes.js';
 import productionItemsRoutes from '../modules/production-items/production-items.routes.js';
 import { reservationsRouter } from '../modules/reservations/reservation.routes.js';
 import { attendanceRouter } from '../modules/attendance/attendance.routes.js';
@@ -105,6 +106,7 @@ router.get('/', (_req: Request, res: Response) => {
         reservations: '/api/reservations',
         tables: '/api/tables',
         reports: '/api/reports',
+        crm: '/api/crm',
         sms: '/api/sms',
       },
     })
@@ -180,6 +182,7 @@ router.use('/deals', dealRouter);
 router.use('/reservations', reservationsRouter);
 router.use('/tables', tableRoutes);
 router.use('/reports', reportsRouter);
+router.use('/crm', crmRouter);
 router.use('/production-items', productionItemsRoutes);
 // router.use('/sms', smsRoutes);
 router.use('/self-order', selfOrderRouter);

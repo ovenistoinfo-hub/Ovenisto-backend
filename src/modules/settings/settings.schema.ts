@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { normalizeCrmConfigInput, validateCrmConfig } from '../crm/crm.helpers.js';
 
 export const updateSettingsSchema = z.object({
   restaurantName: z.string().trim().min(1, 'Business name is required').max(100).optional(),
@@ -20,6 +21,12 @@ export const updateSettingsSchema = z.object({
   websiteConfig: z.record(z.any()).optional(),
   reservationConfig: z.record(z.any()).optional(),
   shiftConfig: z.record(z.any()).optional(),
+  // {} resets the branch to the defaults; anything else must be a full valid rule set, stored without extra keys.
+  crmConfig: z.record(z.any()).superRefine((v, ctx) => {
+    if (Object.keys(v).length === 0) return;
+    const problem = validateCrmConfig(v);
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+  }).transform(normalizeCrmConfigInput).optional(),
   graceMinutes: z.coerce.number().min(10).max(30).optional(),
   paymentMethods: z.array(z.string().trim().min(1)).optional(),
 });

@@ -203,6 +203,7 @@ model Settings {
   websiteConfig     Json     @default("{}")
   reservationConfig Json     @default("{}")
   shiftConfig       Json     @default("{}")
+  crmConfig         Json     @default("{}")
   graceMinutes      Int      @default(15)
   paymentMethods    String[] @default(["Cash", "Credit Card", "Account", "JazzCash", "EasyPaisa"])
   createdAt         DateTime @default(now())
