@@ -25,6 +25,7 @@ import {
   resolveBogoSideMode,
   resolveBogoOptionGroups,
   computeOrderDiscount,
+  dealTierBlock,
   type DealForPricing,
 } from './deal.pricing.js';
 
@@ -172,6 +173,8 @@ export async function revalidateDealLines(
   tx: Prisma.TransactionClient | typeof prisma,
   orderType: string | undefined,
   items: IncomingOrderItem[],
+  /** The order customer's loyalty tier name, null for a walk-in. Only tier-restricted deals read it. */
+  customerTier?: string | null,
 ): Promise<IncomingOrderItem[]> {
   const dealLines = items.filter((i) => i.dealId && i.dealLineId);
   if (dealLines.length === 0) return items;
@@ -203,6 +206,8 @@ export async function revalidateDealLines(
     const dealForPricing = toDealForPricing(deal);
     const validity = isDealCurrentlyValid(dealForPricing);
     if (!validity.valid) throw ApiError.badRequest(validity.reason ? `"${deal.name}": ${validity.reason}` : `"${deal.name}" is not currently available`);
+    const tierBlock = dealTierBlock(deal.tiers, customerTier);
+    if (tierBlock) throw ApiError.badRequest(`"${deal.name}": ${tierBlock}`);
     if (!isDealAvailableForChannel(dealForPricing, orderType)) {
       throw ApiError.badRequest(`"${deal.name}" is not available for ${orderType ?? 'this'} orders`);
     }
@@ -484,7 +489,7 @@ export interface OrderDiscountApplied {
  *  the customer why, not silently no-op. */
 export async function resolveOrderDiscount(
   tx: Prisma.TransactionClient | typeof prisma,
-  params: { enteredCode?: string | null; outletId?: string | null; orderType: string | undefined; subtotal: number },
+  params: { enteredCode?: string | null; outletId?: string | null; orderType: string | undefined; subtotal: number; customerTier?: string | null },
 ): Promise<OrderDiscountApplied | null> {
   const enteredCode = params.enteredCode?.trim();
 
@@ -501,6 +506,8 @@ export async function resolveOrderDiscount(
     if (params.outletId && deal.outletIds.length > 0 && !deal.outletIds.includes(params.outletId)) {
       throw ApiError.badRequest('This coupon is not valid at this outlet');
     }
+    const couponTierBlock = dealTierBlock(deal.tiers, params.customerTier);
+    if (couponTierBlock) throw ApiError.badRequest(couponTierBlock);
     if (!isDealAvailableForChannel(dealForPricing, params.orderType)) {
       throw ApiError.badRequest(`This coupon is not available for ${params.orderType ?? 'this'} orders`);
     }
@@ -526,6 +533,7 @@ export async function resolveOrderDiscount(
     if (params.outletId && deal.outletIds.length > 0 && !deal.outletIds.includes(params.outletId)) continue;
     const dealForPricing = toDealForPricing(deal);
     if (!isDealCurrentlyValid(dealForPricing).valid) continue;
+    if (dealTierBlock(deal.tiers, params.customerTier)) continue;
     if (!isDealAvailableForChannel(dealForPricing, params.orderType)) continue;
     const outcome = computeOrderDiscount(dealForPricing, params.orderType, params.subtotal);
     if (!outcome.valid) continue;

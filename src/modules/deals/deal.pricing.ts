@@ -535,6 +535,14 @@ const DEAL_TYPE_TO_WIRE: Record<string, string> = {
  *  (with or without nested components/optionGroups included). Prisma enums
  *  return the MEMBER name ("COMBO"), not the @map'd DB string — this is the
  *  same gotcha order.controller.ts's TYPE_TO_DISPLAY exists to fix. */
+/** Why a customer may not use a tier-restricted deal, or null when they may (no restriction, or their tier is listed). */
+export function dealTierBlock(dealTiers: string[] | null | undefined, customerTier: string | null | undefined): string | null {
+  if (!dealTiers || dealTiers.length === 0) return null;
+  if (!customerTier) return `This deal is for ${dealTiers.join(' / ')} members — add the customer first`;
+  if (!dealTiers.some((t) => t.toLowerCase() === customerTier.toLowerCase())) return `This deal is for ${dealTiers.join(' / ')} members`;
+  return null;
+}
+
 export function mapDealOut(deal: any): any {
   if (!deal) return deal;
   return {

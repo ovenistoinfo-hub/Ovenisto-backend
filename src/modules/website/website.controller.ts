@@ -131,6 +131,7 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
     where: {
       status: { not: 'archived' },
       isActive: true,
+      tiers: { isEmpty: true }, // member-only deals are listed on the Rewards page, not publicly
       // Legacy ORDER_DISCOUNT rows still exist in production
       type: { notIn: ['PROMO_CODE', 'MIN_SPEND', 'ORDER_DISCOUNT'] },
       ...(orderType === 'Delivery' ? { availableDelivery: true } : {}),

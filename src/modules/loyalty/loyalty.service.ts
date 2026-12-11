@@ -98,3 +98,16 @@ export async function getCustomerLoyalty(customerId: string, outletId: string | 
     maxRedeemPercent: cfg.maxRedeemPercent,
   };
 }
+
+/**
+ * The tier name a customer trades under for deals at a branch, or null for a walk-in / a branch with points off.
+ * A known customer with no points yet is in the lowest tier.
+ */
+export async function loadCustomerTier(customerId: string | null | undefined, outletId: string | null): Promise<string | null> {
+  if (!customerId) return null;
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) return null;
+  const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { id: true } });
+  const earned = member ? await pointsEarnedLast12Months(member.id) : 0;
+  return tierFor(earned, cfg.tiers).name;
+}

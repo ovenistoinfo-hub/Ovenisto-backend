@@ -400,6 +400,7 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
         foodpandaPrice: body.foodpandaPrice ?? null,
         isActive: body.isActive ?? true,
         outletIds,
+        tiers: normalizeTiers(body.tiers),
         validFrom: body.validFrom,
         validTo: body.validTo ?? null,
         startTime: body.startTime ?? null,
@@ -417,6 +418,17 @@ export const createDeal = asyncHandler(async (req: Request, res: Response) => {
 });
 
 /** Non-Super-Admin may only change a deal that targets exactly their own outlet. */
+/** Trimmed, de-duplicated (case-insensitive) tier names. */
+function normalizeTiers(raw: string[] | undefined): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const t of raw ?? []) {
+    const name = t.trim();
+    if (name && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push(name); }
+  }
+  return out;
+}
+
 function assertCanModifyDeal(req: Request, existing: { outletIds: string[] }) {
   if (req.user?.role === 'Super Admin') return;
   const own = req.user?.outletId;
@@ -460,6 +472,7 @@ export const updateDeal = asyncHandler(async (req: Request, res: Response) => {
           foodpandaPrice: body.foodpandaPrice ?? null,
           isActive: body.isActive ?? true,
           outletIds,
+          tiers: normalizeTiers(body.tiers),
           validFrom: body.validFrom,
           validTo: body.validTo ?? null,
           startTime: body.startTime ?? null,

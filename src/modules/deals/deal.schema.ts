@@ -71,6 +71,8 @@ export const dealSchema = z
     availableTakeaway: z.boolean().optional().default(true),
     availableDelivery: z.boolean().optional().default(true),
     outletIds: z.array(z.string().uuid()).optional().default([]),
+    // Loyalty tier names allowed to use this deal (empty = everyone).
+    tiers: z.array(z.string().trim().min(1).max(30)).max(8).optional().default([]),
     validFrom: z.coerce.date(),
     validTo: z.coerce.date().optional().nullable(),
     startTime: timeStr.optional().nullable(),

@@ -125,6 +125,7 @@ export const getSelfOrderDeals = asyncHandler(async (req: Request, res: Response
       // Self-order is always dine-in — a deal disabled for Dine In has no
       // card to show here either.
       availableDineIn: true,
+      tiers: { isEmpty: true }, // member-only deals are not for anonymous QR customers
       OR: [{ outletIds: { isEmpty: true } }, ...(outletId ? [{ outletIds: { has: outletId } }] : [])],
     },
     include: {

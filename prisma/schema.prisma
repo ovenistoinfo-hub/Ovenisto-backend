@@ -1670,6 +1670,8 @@ model Deal {
   isActive       Boolean   @default(true)
   status         String    @default("active") @db.VarChar(20) // active | archived
   outletIds      String[] // empty = chain-wide
+  // CRM Phase 3: loyalty tier names allowed to use this deal. Empty = everyone. A walk-in never qualifies for a tier deal.
+  tiers          String[] @default([])
   // Channel-availability gates, every deal type. Default true so every existing row
   // keeps working unchanged (same backwards-compat pattern as activeDays/[]).
   // Enforced both client-side (deal card filtering on POS/WaiterPanel/SelfOrder) and

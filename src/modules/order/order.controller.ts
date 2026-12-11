@@ -20,7 +20,7 @@ import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../
 import { round2 } from '../deals/deal.pricing.js';
 import { computeCogs, splitOrderTotalByLine, orderUsedPaymentMethod, type CogsItem, type CogsRecipe } from '../reports/reports.helpers.js';
 import { sendPushToUser } from '../notifications/push.service.js';
-import { awardPointsForOrder } from '../loyalty/loyalty.service.js';
+import { awardPointsForOrder, loadCustomerTier } from '../loyalty/loyalty.service.js';
 import { isOnlinePaid, onlinePaidEditBlock } from '../payments/payment.rules.js';
 
 // ── Enum conversion helpers ──
@@ -779,7 +779,7 @@ export const getOrder = asyncHandler(async (req: Request, res: Response) => {
  *  resolveOrderDiscount call createOrder makes; never trusts a client-sent
  *  discount amount, only the subtotal the cart has built up so far. */
 export const validateCoupon = asyncHandler(async (req: Request, res: Response) => {
-  const { code, subtotal, orderType } = req.body;
+  const { code, subtotal, orderType, customerId } = req.body;
   if (subtotal === undefined || isNaN(Number(subtotal))) throw ApiError.badRequest('subtotal is required');
   const scope = resolveOutletScope(req);
   const result = await resolveOrderDiscount(prisma, {
@@ -787,6 +787,7 @@ export const validateCoupon = asyncHandler(async (req: Request, res: Response) =
     outletId: scope,
     orderType,
     subtotal: round2(Number(subtotal)),
+    customerTier: await loadCustomerTier(customerId, scope),
   });
   res.json(ApiResponse.success(result));
 });
@@ -870,10 +871,11 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
   // after: it needs the revalidated item totals. (If both the stock check and
   // deal revalidation would fail, the client now sees whichever rejects first
   // — both are 400s, so the outcome is unchanged.)
+  const customerTier = await loadCustomerTier(customerId, scope); // null for a walk-in: tier-only deals are refused
   const [orderNumber, , revalidatedRaw] = await Promise.all([
     generateOrderNumber(),
     validateOrderStock(prisma, scope, items),
-    revalidateDealLines(prisma, type, items),
+    revalidateDealLines(prisma, type, items, customerTier),
   ]);
   const revalidatedItems = withDealItemKeys(revalidatedRaw);
 
@@ -901,6 +903,7 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
     outletId: scope,
     orderType: type,
     subtotal: netItemsSubtotal,
+    customerTier,
   });
 
   // Override the client-sent totals whenever EITHER a coupon/min-spend actually applied OR a
@@ -1091,7 +1094,8 @@ export const updateOrder = asyncHandler(async (req: Request, res: Response) => {
 
     if (Array.isArray(items) && items.length > 0) {
       await tx.orderItem.deleteMany({ where: { orderId: id } });
-      const revalidatedItems = withDealItemKeys(await revalidateDealLines(tx, type ?? existing.type, items));
+      const editTier = await loadCustomerTier(existing.customerId, scope ?? existing.outletId);
+      const revalidatedItems = withDealItemKeys(await revalidateDealLines(tx, type ?? existing.type, items, editTier));
 
       // Whenever the items change, the order-level discount has to be
       // re-derived from the NEW contents — an edit can push the order over (or
@@ -1129,6 +1133,7 @@ export const updateOrder = asyncHandler(async (req: Request, res: Response) => {
             outletId: scope ?? existing.outletId,
             orderType: type ?? existing.type,
             subtotal: netItemsSubtotal,
+            customerTier: editTier,
           });
         } catch (err) {
           // A code the caller just typed that doesn't apply is a real error the
