@@ -849,6 +849,8 @@ model Order {
   tax             Decimal     @default(0) @db.Decimal(10, 2)
   /// website Delivery orders; included in total; never taxed
   deliveryFee     Decimal     @default(0) @db.Decimal(10, 2)
+  /// CRM loyalty: points the customer spent on this order (already inside `discount`)
+  loyaltyPointsRedeemed Int   @default(0)
   total           Decimal     @db.Decimal(10, 2)
   status          OrderStatus @default(PENDING)
   paymentMethod   String?

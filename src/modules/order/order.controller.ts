@@ -20,7 +20,7 @@ import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../
 import { round2 } from '../deals/deal.pricing.js';
 import { computeCogs, splitOrderTotalByLine, orderUsedPaymentMethod, type CogsItem, type CogsRecipe } from '../reports/reports.helpers.js';
 import { sendPushToUser } from '../notifications/push.service.js';
-import { awardPointsForOrder, loadCustomerTier } from '../loyalty/loyalty.service.js';
+import { awardPointsForOrder, giveBackPoints, loadCustomerTier, planRedemption, recordRedemption, refundPointsForOrder, takePoints } from '../loyalty/loyalty.service.js';
 import { isOnlinePaid, onlinePaidEditBlock } from '../payments/payment.rules.js';
 
 // ── Enum conversion helpers ──
@@ -818,7 +818,7 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
     customerName, phone, customerId, type, subtotal, discount, tax, total,
     paymentMethod, tableNumber, deliveryAddress, riderId, staffName,
     items, isFutureSale, scheduledDate, scheduledTime, futureNotes, advancePayment,
-    isUrgent, customerType, orderSource, cashApproved, dealCode, clientRequestId, reservationId,
+    isUrgent, customerType, orderSource, cashApproved, dealCode, clientRequestId, reservationId, redeemPoints,
   } = req.body;
 
   if (!items?.length) throw ApiError.badRequest('Order must have at least one item');
@@ -914,15 +914,31 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
   // a Minimum Spend deal also happened to match would silently undercharge/overcharge the
   // customer relative to what the staff intended. That stacking behavior is unchanged; only the
   // line-item-deal case is new.
-  const forceRecompute = Boolean(orderDiscount) || hasLineDeal;
+  // Loyalty points are one more discount on the food: refused beside a line deal (one discount per order),
+  // checked against the balance and the branch rules, and taken off the balance below before the order is saved.
+  const pointsRequested = Math.floor(Number(redeemPoints ?? 0)) || 0;
+  let pointsPlan: { points: number; rupees: number } | null = null;
+  if (pointsRequested > 0) {
+    if (hasLineDeal) throw ApiError.badRequest('Points cannot be used on an order that already has a deal applied');
+    if (!customerId) throw ApiError.badRequest('Add the customer first to use points');
+    const manualForPoints = Number(discount ?? 0);
+    pointsPlan = await planRedemption(customerId, scope, pointsRequested, round2(netItemsSubtotal - manualForPoints - (orderDiscount?.amount ?? 0)));
+  }
+  const forceRecompute = Boolean(orderDiscount) || hasLineDeal || Boolean(pointsPlan);
   const manualDiscount = hasLineDeal ? 0 : Number(discount ?? 0);
-  const finalDiscount = orderDiscount ? round2(manualDiscount + orderDiscount.amount) : round2(manualDiscount);
+  const finalDiscount = round2(manualDiscount + (orderDiscount?.amount ?? 0) + (pointsPlan?.rupees ?? 0));
   const finalTotal = forceRecompute ? round2(netItemsSubtotal - finalDiscount + Number(tax ?? 0)) : total;
 
-  const order = await prisma.order.create({
+  const pointsMemberId = pointsPlan ? await takePoints(customerId, pointsPlan.points) : null;
+  if (pointsPlan && !pointsMemberId) throw ApiError.badRequest('This customer does not have enough points any more');
+
+  let order;
+  try {
+  order = await prisma.order.create({
     data: {
       orderNumber,
       outletId: scope,
+      loyaltyPointsRedeemed: pointsPlan?.points ?? 0,
       customerId: customerId || null,
       customerName: customerName || null,
       phone: phone || null,
@@ -984,6 +1000,13 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
       },
     },
   });
+  } catch (e) {
+    if (pointsMemberId && pointsPlan) await giveBackPoints(pointsMemberId, pointsPlan.points); // the order never saved
+    throw e;
+  }
+  if (pointsMemberId && pointsPlan) {
+    try { await recordRedemption(pointsMemberId, order.id, order.orderNumber, pointsPlan.points); } catch (e) { console.error('[loyalty] could not log redemption', order.id, e); }
+  }
 
   if (!isFutureSale) {
     const hasKitchenWork = await seedKitchenProgress(prisma, order.id, order.items as any[]);
@@ -1093,6 +1116,10 @@ export const updateOrder = asyncHandler(async (req: Request, res: Response) => {
     }
 
     if (Array.isArray(items) && items.length > 0) {
+      if (existing.loyaltyPointsRedeemed > 0) {
+        // The points discount is fixed when the order is placed; re-pricing an edit would silently drop or double it.
+        throw ApiError.conflict("This order was paid partly with points, so its items cannot be edited. Cancel it and place a new one.");
+      }
       await tx.orderItem.deleteMany({ where: { orderId: id } });
       const editTier = await loadCustomerTier(existing.customerId, scope ?? existing.outletId);
       const revalidatedItems = withDealItemKeys(await revalidateDealLines(tx, type ?? existing.type, items, editTier));
@@ -1630,6 +1657,7 @@ export async function runOrderStatusPostEffects(
     }
   }
 
+  if (newPrismaStatus === 'CANCELLED') void refundPointsForOrder(order.id); // CRM loyalty: gives spent points back, once
   if (newPrismaStatus === 'COMPLETED') {
     void awardPointsForOrder(order.id); // CRM loyalty: idempotent, never throws
     const updatedReservations = await prismaClient.reservation.findMany({

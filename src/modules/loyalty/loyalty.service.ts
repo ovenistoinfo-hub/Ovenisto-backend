@@ -1,6 +1,7 @@
 import { prisma } from '../../config/database.js';
+import { ApiError } from '../../utils/ApiError.js';
 import {
-  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, pointsForOrder, readTiers, tierFor,
+  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
 } from './loyalty.helpers.js';
 
 export async function loadLoyaltyConfig(outletId: string | null): Promise<LoyaltyConfig> {
@@ -110,4 +111,60 @@ export async function loadCustomerTier(customerId: string | null | undefined, ou
   const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { id: true } });
   const earned = member ? await pointsEarnedLast12Months(member.id) : 0;
   return tierFor(earned, cfg.tiers).name;
+}
+
+/**
+ * Checks a points redemption against the branch rules and the customer's balance, and says how many rupees it
+ * takes off. `billBase` = what is left to pay for the food after every other discount. Throws a 400 with the reason.
+ */
+export async function planRedemption(customerId: string, outletId: string | null, points: number, billBase: number): Promise<{ points: number; rupees: number }> {
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) throw ApiError.badRequest('Loyalty points are not switched on at this branch');
+  if (!Number.isInteger(points) || points <= 0 || points % 100 !== 0) throw ApiError.badRequest('Points are spent in whole hundreds');
+  const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { availablePoints: true } });
+  const available = member?.availablePoints ?? 0;
+  if (points > available) throw ApiError.badRequest(`This customer has ${available} points`);
+  const max = maxRedeemablePoints(available, billBase, cfg);
+  if (points > max) {
+    throw ApiError.badRequest(max === 0
+      ? `Points can be used once the customer has ${cfg.minRedeemPoints} and the bill is big enough`
+      : `At most ${max} points can be used on this bill`);
+  }
+  return { points, rupees: rupeesForPoints(points, cfg.redeemRupeesPer100) };
+}
+
+/** Takes points off the balance atomically (never below 0). Returns the member id, or null when the balance is too low. */
+export async function takePoints(customerId: string, points: number): Promise<string | null> {
+  const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { id: true } });
+  if (!member) return null;
+  const r = await prisma.loyaltyMember.updateMany({ where: { id: member.id, availablePoints: { gte: points } }, data: { availablePoints: { decrement: points } } });
+  return r.count === 1 ? member.id : null;
+}
+
+/** Puts points back (an order failed to save, or an order using points was cancelled). */
+export async function giveBackPoints(memberId: string, points: number): Promise<void> {
+  await prisma.loyaltyMember.update({ where: { id: memberId }, data: { availablePoints: { increment: points } } });
+}
+
+export async function recordRedemption(memberId: string, orderId: string, orderNumber: string, points: number): Promise<void> {
+  await prisma.loyaltyTransaction.create({ data: { memberId, type: 'redeem', points, orderId, description: `Spent on order ${orderNumber}` } });
+}
+
+/** A cancelled order gives its spent points back, once (LoyaltyTransaction unique [orderId, type]). Never throws. */
+export async function refundPointsForOrder(orderId: string): Promise<void> {
+  try {
+    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, customerId: true, loyaltyPointsRedeemed: true } });
+    if (!order?.customerId || order.loyaltyPointsRedeemed <= 0) return;
+    const member = await prisma.loyaltyMember.findUnique({ where: { customerId: order.customerId }, select: { id: true } });
+    if (!member) return;
+    try {
+      await prisma.loyaltyTransaction.create({ data: { memberId: member.id, type: 'refund', points: order.loyaltyPointsRedeemed, orderId, description: `Order ${order.orderNumber} cancelled` } });
+    } catch (e: any) {
+      if (e?.code === 'P2002') return; // already refunded
+      throw e;
+    }
+    await giveBackPoints(member.id, order.loyaltyPointsRedeemed);
+  } catch (e) {
+    console.error('[loyalty] could not refund points for order', orderId, e);
+  }
 }
