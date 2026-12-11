@@ -4,7 +4,7 @@
  */
 import { prisma } from '../../config/database.js';
 import { dedupeCustomers, getCustomerStatsMap, pickCustomerStat, type CustomerStat } from '../customer/customer.stats.js';
-import { DEFAULT_CRM_CONFIG, pktDaysBetween, readCrmConfig, segmentOf, type CrmConfig, type Segment, type SegmentStats } from './crm.helpers.js';
+import { DEFAULT_CRM_CONFIG, isOverdue, pktDaysBetween, readCrmConfig, segmentOf, type CallRow, type CrmConfig, type Segment, type SegmentStats } from './crm.helpers.js';
 
 const PKT_MS = 5 * 60 * 60 * 1000;
 const DAY_MS = 86_400_000;
@@ -89,7 +89,7 @@ export function segmentSummary(customers: SegmentedCustomer[], config: CrmConfig
 }
 
 /** The biggest spenders who have gone quiet: the people worth a phone call. */
-export function whoToCall(customers: SegmentedCustomer[], now: Date, limit = 5) {
+export function whoToCall(customers: SegmentedCustomer[], now: Date, limit = 5): CallRow[] {
   return customers
     .filter((c) => (c.segment === 'atRisk' || c.segment === 'lost') && c.stat?.lastCompletedAt)
     .sort((a, b) => (b.stat?.totalSpent ?? 0) - (a.stat?.totalSpent ?? 0))
@@ -101,7 +101,33 @@ export function whoToCall(customers: SegmentedCustomer[], now: Date, limit = 5) 
       segment: c.segment as Segment,
       daysQuiet: pktDaysBetween(now, c.stat!.lastCompletedAt!),
       totalSpent: Math.round(c.stat!.totalSpent), // the same figure the Customers list shows
+      followUp: null,
     }));
+}
+
+/** Every open planned call of the branch, with the customer's group and spend where we know it. */
+export async function plannedCalls(scope: string | null, customers: SegmentedCustomer[], now: Date): Promise<CallRow[]> {
+  const open = await prisma.customerFollowUp.findMany({
+    where: { status: 'open', ...(scope ? { outletId: scope } : {}) },
+    include: { customer: { select: { id: true, name: true, phone: true } } },
+    orderBy: { dueDate: 'asc' },
+    take: 100,
+  });
+  const byId = new Map(customers.map((c) => [c.id, c]));
+  const today = new Date(now.getTime() + PKT_MS).toISOString().slice(0, 10);
+  return open.map((f) => {
+    const known = byId.get(f.customerId);
+    const dueDate = f.dueDate.toISOString().slice(0, 10);
+    return {
+      customerId: f.customerId,
+      name: f.customer.name,
+      phone: f.customer.phone,
+      segment: known?.segment ?? null,
+      daysQuiet: known?.stat?.lastCompletedAt ? pktDaysBetween(now, known.stat.lastCompletedAt) : null,
+      totalSpent: Math.round(known?.stat?.totalSpent ?? 0),
+      followUp: { id: f.id, reason: f.reason, dueDate, overdue: isOverdue(dueDate, today), assignedTo: f.createdByName },
+    };
+  });
 }
 
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

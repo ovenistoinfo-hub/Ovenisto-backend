@@ -99,3 +99,46 @@ export function rangeTooLong(from: string, to: string): boolean {
   const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000 + 1;
   return days > MAX_REPORT_DAYS;
 }
+
+/** Staff tags on a customer: trimmed, one space between words, 30 characters, 10 at most, no repeats (any case). Null when a tag is not text or too long. */
+export function normalizeTags(input: unknown): string[] | null {
+  if (!Array.isArray(input)) return null;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of input) {
+    if (typeof raw !== 'string') return null;
+    const tag = raw.trim().replace(/\s+/g, ' ');
+    if (!tag) continue;
+    if (tag.length > 30) return null;
+    const key = tag.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(tag);
+  }
+  return out.length > 10 ? null : out;
+}
+
+/** A follow-up is overdue when it is open and due before today (PKT day). */
+export function isOverdue(dueDate: string, today: string): boolean {
+  return dueDate < today;
+}
+
+export interface CallRow {
+  customerId: string;
+  name: string;
+  phone: string | null;
+  segment: Segment | null;
+  daysQuiet: number | null;
+  totalSpent: number;
+  followUp: { id: string; reason: string; dueDate: string; overdue: boolean; assignedTo: string | null } | null;
+}
+
+/**
+ * One list to work through: planned calls first (earliest due first), then the suggestions, skipping anyone who
+ * already has a planned call. Planned calls are never cut; suggestions are capped.
+ */
+export function buildCallList(planned: CallRow[], suggestions: CallRow[], suggestionLimit = 5): CallRow[] {
+  const sortedPlanned = [...planned].sort((a, b) => (a.followUp!.dueDate < b.followUp!.dueDate ? -1 : a.followUp!.dueDate > b.followUp!.dueDate ? 1 : 0));
+  const has = new Set(sortedPlanned.map((r) => r.customerId));
+  return [...sortedPlanned, ...suggestions.filter((s) => !has.has(s.customerId)).slice(0, suggestionLimit)];
+}

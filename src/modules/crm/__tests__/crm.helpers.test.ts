@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CRM_CONFIG, normalizeCrmConfigInput, rangeTooLong, readCrmConfig, segmentOf, validateCrmConfig, type SegmentStats } from '../crm.helpers.js';
+import { DEFAULT_CRM_CONFIG, buildCallList, isOverdue, normalizeCrmConfigInput, normalizeTags, rangeTooLong, readCrmConfig, segmentOf, validateCrmConfig, type CallRow, type SegmentStats } from '../crm.helpers.js';
 
 // "Now" is 12:00 PKT on 2026-12-09 (= 07:00 UTC). Helpers build an instant N days before it.
 const NOW = new Date('2026-12-09T07:00:00.000Z');
@@ -114,4 +114,43 @@ describe('rangeTooLong', () => {
     expect(rangeTooLong('2024-01-01', '2025-01-01')).toBe(true); // 367 days
   });
   it('a reversed range is not too long', () => expect(rangeTooLong('2026-12-10', '2026-06-01')).toBe(false));
+});
+
+describe('normalizeTags', () => {
+  it('trims, collapses spaces and drops blanks and repeats', () => {
+    expect(normalizeTags(['  Pizza   lover ', 'pizza LOVER', '', 'Family'])).toEqual(['Pizza lover', 'Family']);
+  });
+  it('refuses a non-list, a non-text tag, a 31-character tag and more than 10 tags', () => {
+    expect(normalizeTags('x')).toBeNull();
+    expect(normalizeTags([1])).toBeNull();
+    expect(normalizeTags(['a'.repeat(31)])).toBeNull();
+    expect(normalizeTags(Array.from({ length: 11 }, (_, i) => `t${i}`))).toBeNull();
+    expect(normalizeTags(Array.from({ length: 10 }, (_, i) => `t${i}`))).toHaveLength(10);
+  });
+});
+
+describe('isOverdue', () => {
+  it('is overdue only before today', () => {
+    expect(isOverdue('2026-12-09', '2026-12-10')).toBe(true);
+    expect(isOverdue('2026-12-10', '2026-12-10')).toBe(false);
+    expect(isOverdue('2026-12-11', '2026-12-10')).toBe(false);
+  });
+});
+
+describe('buildCallList', () => {
+  const row = (id: string, due?: string): CallRow => ({
+    customerId: id, name: id, phone: null, segment: 'lost', daysQuiet: 70, totalSpent: 100,
+    followUp: due ? { id: `f-${id}`, reason: 'r', dueDate: due, overdue: false, assignedTo: null } : null,
+  });
+  it('puts planned calls first by due date, then suggestions, without repeating a person', () => {
+    const list = buildCallList([row('b', '2026-12-12'), row('a', '2026-12-11')], [row('a'), row('c'), row('d')], 5);
+    expect(list.map((r) => r.customerId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(list[0].followUp).not.toBeNull();
+    expect(list[2].followUp).toBeNull();
+  });
+  it('caps suggestions but never planned calls', () => {
+    const planned = Array.from({ length: 8 }, (_, i) => row(`p${i}`, '2026-12-11'));
+    const sugg = Array.from({ length: 9 }, (_, i) => row(`s${i}`));
+    expect(buildCallList(planned, sugg, 5)).toHaveLength(13);
+  });
 });

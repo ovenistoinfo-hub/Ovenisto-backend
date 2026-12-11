@@ -9,8 +9,8 @@ import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { parseDateRange } from '../reports/reports.helpers.js';
 import { buildCustomerAnalytics } from '../reports/reports.controller.js';
-import { MAX_REPORT_DAYS, rangeTooLong } from './crm.helpers.js';
-import { customerHabits, loadCrmConfig, loadSegmentedCustomers, segmentSummary, whoToCall } from './crm.service.js';
+import { MAX_REPORT_DAYS, buildCallList, rangeTooLong } from './crm.helpers.js';
+import { customerHabits, loadCrmConfig, loadSegmentedCustomers, plannedCalls, segmentSummary, whoToCall } from './crm.service.js';
 
 export const getOverview = asyncHandler(async (req: Request, res: Response) => {
   const from = req.query.from as string;
@@ -26,6 +26,7 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
     buildCustomerAnalytics(from, to, scope ?? undefined),
     customerHabits(scope, gte, lte),
   ]);
+  const planned = await plannedCalls(scope, customers, now);
 
   const groupById = new Map(customers.map((c) => [c.id, c.segment]));
   const report = {
@@ -38,7 +39,8 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
   res.json(ApiResponse.success({
     config,
     segments: segmentSummary(customers, config, now),
-    whoToCall: whoToCall(customers, now),
+    // Planned calls first, then who has gone quiet; nobody twice.
+    whoToCall: buildCallList(planned, whoToCall(customers, now, 100)),
     report,
   }));
 });

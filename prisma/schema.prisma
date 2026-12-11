@@ -1234,13 +1234,57 @@ model Customer {
   lastOrder       DateTime? @db.Date
   createdAt       DateTime  @default(now())
   outletId        String?   @db.VarChar(36)
+  // CRM: staff labels ("Pizza lover"), and whether the customer said yes to offers (WhatsApp later).
+  tags               String[]  @default([])
+  marketingConsent   Boolean   @default(false)
+  marketingConsentAt DateTime?
 
   // Relations
   outlet        Outlet?        @relation(fields: [outletId], references: [id])
   orders        Order[]
   loyaltyMember LoyaltyMember?
+  notes         CustomerNote[]
+  followUps     CustomerFollowUp[]
 
   @@map("customers")
+}
+
+// CRM: a staff note about a customer (allergies, favourite table). Visible to the branch that wrote it.
+model CustomerNote {
+  id         String   @id @default(uuid())
+  customerId String
+  outletId   String?  @db.VarChar(36)
+  authorId   String?  @db.VarChar(36)
+  authorName String   @db.VarChar(100)
+  text       String   @db.VarChar(1000)
+  createdAt  DateTime @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId, createdAt])
+  @@map("customer_notes")
+}
+
+// CRM: a planned call to a customer ("call about the weekend deal"), due on a PKT calendar day.
+model CustomerFollowUp {
+  id             String    @id @default(uuid())
+  customerId     String
+  outletId       String?   @db.VarChar(36)
+  reason         String    @db.VarChar(200)
+  dueDate        DateTime  @db.Date
+  status         String    @default("open") @db.VarChar(10) // open | done
+  createdById    String?   @db.VarChar(36)
+  createdByName  String    @db.VarChar(100)
+  doneById       String?   @db.VarChar(36)
+  doneByName     String?   @db.VarChar(100)
+  doneAt         DateTime?
+  createdAt      DateTime  @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([outletId, status, dueDate])
+  @@index([customerId])
+  @@map("customer_follow_ups")
 }
 
 model LoyaltySettings {
