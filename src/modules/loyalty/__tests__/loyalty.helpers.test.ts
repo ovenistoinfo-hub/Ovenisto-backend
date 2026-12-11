@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_TIERS, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor, validateTiers,
+  DEFAULT_TIERS, countByTier, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor, validateTiers,
 } from '../loyalty.helpers.js';
 
 describe('tierFor', () => {
@@ -51,5 +51,17 @@ describe('redeem', () => {
     expect(maxRedeemablePoints(5000, 100, cfg)).toBe(500);
     // balance 350 -> rounded to 300
     expect(maxRedeemablePoints(350, 10000, cfg)).toBe(300);
+  });
+});
+
+describe('countByTier (tier by the last 12 months, so it can drop)', () => {
+  const members = [{ id: 'a', availablePoints: 800 }, { id: 'b', availablePoints: 50 }, { id: 'c', availablePoints: 0 }];
+  it('puts each member in the tier their recent earnings reach; no recent points means the lowest tier', () => {
+    const rows = countByTier(members, new Map([['a', 1200], ['b', 500]]), DEFAULT_TIERS);
+    expect(rows.map((r) => [r.name, r.customers, r.points])).toEqual([['Bronze', 1, 0], ['Silver', 1, 50], ['Gold', 1, 800], ['Platinum', 0, 0]]);
+  });
+  it('a member whose old points aged out falls back to Bronze', () => {
+    const rows = countByTier([{ id: 'a', availablePoints: 800 }], new Map(), DEFAULT_TIERS);
+    expect(rows[0]).toEqual({ name: 'Bronze', customers: 1, points: 800 });
   });
 });

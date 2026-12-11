@@ -1,7 +1,7 @@
 import { prisma } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import {
-  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
+  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, countByTier, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
 } from './loyalty.helpers.js';
 
 export async function loadLoyaltyConfig(outletId: string | null): Promise<LoyaltyConfig> {
@@ -169,14 +169,27 @@ export async function refundPointsForOrder(orderId: string): Promise<void> {
   }
 }
 
+/** Points each member earned in the last 12 months (what decides a tier), in one query. */
+async function earnedLast12MonthsById(memberIds: string[]): Promise<Map<string, number>> {
+  if (memberIds.length === 0) return new Map();
+  const rows = await prisma.loyaltyTransaction.groupBy({
+    by: ['memberId'],
+    where: { memberId: { in: memberIds }, type: 'earn', date: { gte: twelveMonthsAgo() } },
+    _sum: { points: true },
+  });
+  return new Map(rows.map((r) => [r.memberId, r._sum.points ?? 0]));
+}
+
 /** Tier + points shown beside a customer, for the branch. Empty when the branch has points off; customers with no member row get no entry. */
 export async function loyaltyBadges(customerIds: string[], outletId: string | null): Promise<Map<string, { tier: string; points: number }>> {
   const out = new Map<string, { tier: string; points: number }>();
   if (customerIds.length === 0) return out;
   const cfg = await loadLoyaltyConfig(outletId);
   if (!cfg.enabled) return out;
-  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, tier: true, availablePoints: true } });
-  for (const m of members) out.set(m.customerId, { tier: m.tier, points: m.availablePoints });
+  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { id: true, customerId: true, availablePoints: true } });
+  // The tier is worked out from the last 12 months, so it drops by itself when old points age out.
+  const earned = await earnedLast12MonthsById(members.map((m) => m.id));
+  for (const m of members) out.set(m.customerId, { tier: tierFor(earned.get(m.id) ?? 0, cfg.tiers).name, points: m.availablePoints });
   return out;
 }
 
@@ -184,15 +197,8 @@ export async function loyaltyBadges(customerIds: string[], outletId: string | nu
 export async function loyaltyOverview(customerIds: string[], outletId: string | null, gte: Date, lte: Date) {
   const cfg = await loadLoyaltyConfig(outletId);
   if (!cfg.enabled) return null;
-  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { tier: true, availablePoints: true } });
-  const order = [...cfg.tiers].sort((a, b) => a.minPoints - b.minPoints).map((t) => t.name);
-  const counts = new Map<string, { customers: number; points: number }>();
-  for (const m of members) {
-    const c = counts.get(m.tier) ?? { customers: 0, points: 0 };
-    c.customers += 1; c.points += m.availablePoints;
-    counts.set(m.tier, c);
-  }
-  const tiers = order.map((name) => ({ name, customers: counts.get(name)?.customers ?? 0, points: counts.get(name)?.points ?? 0 }));
+  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { id: true, availablePoints: true } });
+  const tiers = countByTier(members, await earnedLast12MonthsById(members.map((m) => m.id)), cfg.tiers);
   const txs = await prisma.loyaltyTransaction.groupBy({
     by: ['type'],
     where: { date: { gte, lte }, ...(outletId ? { order: { outletId } } : {}) },

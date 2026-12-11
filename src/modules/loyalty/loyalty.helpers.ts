@@ -102,3 +102,17 @@ export function maxRedeemablePoints(
   const rounded = points - (points % 100);
   return rounded >= cfg.minRedeemPoints ? rounded : 0;
 }
+
+/** Members per tier name (every tier listed, lowest first) from each member's points earned in the last 12 months, plus the points they hold. */
+export function countByTier(
+  members: { id: string; availablePoints: number }[],
+  earnedById: Map<string, number>,
+  tiers: Tier[],
+): { name: string; customers: number; points: number }[] {
+  const rows = [...tiers].sort((a, b) => a.minPoints - b.minPoints).map((t) => ({ name: t.name, customers: 0, points: 0 }));
+  for (const m of members) {
+    const row = rows.find((r) => r.name === tierFor(earnedById.get(m.id) ?? 0, tiers).name);
+    if (row) { row.customers += 1; row.points += m.availablePoints; }
+  }
+  return rows;
+}
