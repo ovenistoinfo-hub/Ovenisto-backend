@@ -7,7 +7,7 @@ import { buildPublicMenu } from '../menu/publicMenu.js';
 import { loadBranchMealTypes } from '../menu/mealTimes.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } from '../deals/deal.pricing.js';
 import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
-import { getCustomerLoyalty } from '../loyalty/loyalty.service.js';
+import { getCustomerLoyalty, loadCustomerTier } from '../loyalty/loyalty.service.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
 import { emitOrderEvent } from '../../socket.js';
@@ -128,11 +128,13 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
   const orderType = parseWebsiteBookingType(req.query.orderType);
   if (!orderType) throw ApiError.badRequest('Invalid orderType');
 
+  // A signed-in member (SMS-verified phone) also sees the deals for their tier; everyone else only the open ones.
+  const memberTier = await loadCustomerTier(await findLoyaltyCustomerId(prisma, res.locals.customerPhone), outlet.id);
   const deals = await prisma.deal.findMany({
     where: {
       status: { not: 'archived' },
       isActive: true,
-      tiers: { isEmpty: true }, // member-only deals are listed on the Rewards page, not publicly
+      AND: [{ OR: [{ tiers: { isEmpty: true } }, ...(memberTier ? [{ tiers: { has: memberTier } }] : [])] }],
       // Legacy ORDER_DISCOUNT rows still exist in production
       type: { notIn: ['PROMO_CODE', 'MIN_SPEND', 'ORDER_DISCOUNT'] },
       ...(orderType === 'Delivery' ? { availableDelivery: true } : {}),

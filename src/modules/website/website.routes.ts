@@ -80,7 +80,7 @@ websiteRouter.post('/auth/password-reset/confirm', resetCodeLimiter, validateReq
 websiteRouter.get('/outlets', readLimiter, getOutlets);
 websiteRouter.get('/config', readLimiter, getConfig);
 websiteRouter.get('/menu', readLimiter, getMenu);
-websiteRouter.get('/deals', readLimiter, getDeals);
+websiteRouter.get('/deals', readLimiter, optionalWebsiteCustomer, getDeals);
 
 websiteRouter.post('/quote', quoteLimiter, optionalWebsiteCustomer, validateRequest({ body: quoteCartSchema }), quoteCart);
 // Placing an order or a booking needs a signed-in customer (Firebase ID token); browsing and quotes don't.
