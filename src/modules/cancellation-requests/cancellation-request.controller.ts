@@ -4,6 +4,7 @@ import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
+import { refundPointsForOrder } from '../loyalty/loyalty.service.js';
 import { executeCancellation, validateCancellationTargets, mapOrderOut } from '../order/order.controller.js';
 import { emitOrderEvent, emitCancellationRequestEvent } from '../../socket.js';
 import { parseDateRange } from '../reports/reports.helpers.js';
@@ -59,7 +60,7 @@ async function approveRequest(
   overrideResponsibleUserId: string | null | undefined,
   reviewNote: string | null | undefined,
 ) {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     const request = await tx.orderCancellationRequest.findUnique({ where: { id: requestId } });
     if (!request) throw ApiError.notFound('Cancellation request not found');
     if (request.status !== 'pending') throw ApiError.badRequest('Only pending requests can be reviewed');
@@ -127,6 +128,9 @@ async function approveRequest(
 
     return { updatedRequest, cancelledOrder };
   }, { timeout: 60000 });
+  // After the commit: a fully cancelled order gives its spent loyalty points back (a partial cancel leaves it open).
+  void refundPointsForOrder(result.cancelledOrder.id);
+  return result;
 }
 
 /** POST /api/orders/:id/cancellation-requests */

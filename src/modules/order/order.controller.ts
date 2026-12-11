@@ -2077,6 +2077,7 @@ export const rejectOrder = asyncHandler(async (req: Request, res: Response) => {
       items: { include: { menuItem: { select: { category: { select: { name: true } } } } } },
     },
   });
+  void refundPointsForOrder(updated.id); // a declined order gives its spent loyalty points back
 
   if (updated.type === 'SELF_ORDER') {
     await emitSelfOrderEventForOrder(updated, 'order:updated', {

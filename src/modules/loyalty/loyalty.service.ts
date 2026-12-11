@@ -153,8 +153,8 @@ export async function recordRedemption(memberId: string, orderId: string, orderN
 /** A cancelled order gives its spent points back, once (LoyaltyTransaction unique [orderId, type]). Never throws. */
 export async function refundPointsForOrder(orderId: string): Promise<void> {
   try {
-    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, customerId: true, loyaltyPointsRedeemed: true } });
-    if (!order?.customerId || order.loyaltyPointsRedeemed <= 0) return;
+    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, customerId: true, loyaltyPointsRedeemed: true, status: true } });
+    if (!order?.customerId || order.loyaltyPointsRedeemed <= 0 || order.status !== 'CANCELLED') return;
     const member = await prisma.loyaltyMember.findUnique({ where: { customerId: order.customerId }, select: { id: true } });
     if (!member) return;
     try {

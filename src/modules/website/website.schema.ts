@@ -21,6 +21,8 @@ export const quoteCartSchema = z.object({
   dealCode: z.string().trim().max(20).optional().nullable(),
   // Checkout's phone field, so the quote shows the first-order offer exactly as the order will.
   customerPhone: z.string().trim().max(20).optional(),
+  // Loyalty points to spend (whole hundreds). Needs a phone-verified sign-in; the server prices and checks them.
+  redeemPoints: z.number().int().min(0).max(1_000_000).optional(),
 });
 
 export const createOrderSchema = quoteCartSchema.extend({

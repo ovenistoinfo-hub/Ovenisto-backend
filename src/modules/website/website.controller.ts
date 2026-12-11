@@ -7,7 +7,7 @@ import { buildPublicMenu } from '../menu/publicMenu.js';
 import { loadBranchMealTypes } from '../menu/mealTimes.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } from '../deals/deal.pricing.js';
 import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
-import { getCustomerLoyalty, loadCustomerTier } from '../loyalty/loyalty.service.js';
+import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption, takePoints } from '../loyalty/loyalty.service.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
 import { emitOrderEvent } from '../../socket.js';
@@ -162,10 +162,10 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerPhone } = req.body;
+  const { outletId, orderType, items, dealCode, customerPhone, redeemPoints } = req.body;
   
   const quote = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
@@ -173,12 +173,12 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
   });
   
   // Return format omitting outlet and itemsData
-  const { outlet, itemsData, ...publicQuote } = quote;
+  const { outlet, itemsData, loyaltyCustomerId, ...publicQuote } = quote;
   res.json(ApiResponse.success(publicQuote));
 });
 
 export const createWebsiteOrder = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift } = req.body;
+  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift, redeemPoints } = req.body;
 
   if (clientRequestId) {
     const existing = await prisma.order.findFirst({
@@ -206,7 +206,7 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
   if (gift && !giftPhone) throw ApiError.badRequest("Enter a valid mobile number for the recipient (03XX-XXXXXXX)");
 
   const priced = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     firstOrder: { uid: res.locals.customerUid ?? null, phone },
     verifiedPhone: res.locals.customerPhone ?? null,
@@ -241,6 +241,14 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
     address: orderType === 'Delivery' && !gift ? deliveryAddress : null
   });
 
+  // Points come off the balance of the SMS-verified customer, and must belong to the order's own customer so a
+  // cancel gives them back to the same person (the order's phone is the one that signed in).
+  if (priced.pointsUsed > 0 && priced.loyaltyCustomerId !== customer.id) {
+    throw ApiError.badRequest('To spend points, use the phone number you signed in with');
+  }
+  const pointsMemberId = priced.pointsUsed > 0 ? await takePoints(customer.id, priced.pointsUsed) : null;
+  if (priced.pointsUsed > 0 && !pointsMemberId) throw ApiError.badRequest('You do not have enough points any more');
+
   // Apply special instructions to the first item's notes if it lacks notes
   if (specialInstructions && priced.itemsData.length > 0) {
     if (!priced.itemsData[0].notes) {
@@ -254,10 +262,13 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
   
   const resolvedLocation = resolveDeliveryLocation(orderType, deliveryLocation);
 
-  const order = await prisma.order.create({
+  let order;
+  try {
+  order = await prisma.order.create({
     data: {
       orderNumber,
       outletId: priced.outlet.id,
+      loyaltyPointsRedeemed: priced.pointsUsed,
       customerId: customer.id,
       customerName,
       phone,
@@ -310,6 +321,13 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
       items: { include: { menuItem: { select: { category: { select: { name: true } } } } } },
     }
   });
+  } catch (e) {
+    if (pointsMemberId) await giveBackPoints(pointsMemberId, priced.pointsUsed); // the order never saved
+    throw e;
+  }
+  if (pointsMemberId) {
+    try { await recordRedemption(pointsMemberId, order.id, order.orderNumber, priced.pointsUsed); } catch (e) { console.error('[loyalty] could not log redemption', order.id, e); }
+  }
 
   if (payOnline && returnOrigin) {
     // Staff see it only once Safepay confirms the payment (payment.service.ts confirmPayment).

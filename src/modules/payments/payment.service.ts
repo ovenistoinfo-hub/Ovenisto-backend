@@ -1,6 +1,7 @@
 // Website online payment (Safepay): the DB side. Decisions are the pure rules in payment.rules.ts;
 // the gateway calls are in safepay.ts.
 import type { Request } from 'express';
+import { refundPointsForOrder } from '../loyalty/loyalty.service.js';
 import { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { env } from '../../config/env.js';
@@ -132,10 +133,14 @@ export async function expireStalePaymentOrders(where: Prisma.OrderWhereInput = {
     ...where, status: 'AWAITING_PAYMENT', createdAt: { lt: cutoff }, payments: { none: { createdAt: { gte: cutoff } } },
   };
   const unchecked = await settleOpenPayments(stale);
+  const expiring = unchecked.length > 0 ? { AND: [stale, { id: { notIn: unchecked } }] } : stale;
+  const ids = (await prisma.order.findMany({ where: expiring, select: { id: true } })).map((o) => o.id);
+  if (ids.length === 0) return;
   await prisma.order.updateMany({
-    where: unchecked.length > 0 ? { AND: [stale, { id: { notIn: unchecked } }] } : stale,
+    where: { id: { in: ids }, status: 'AWAITING_PAYMENT' },
     data: { status: 'CANCELLED', rejectionReason: PAYMENT_EXPIRED_REASON },
   });
+  for (const id of ids) void refundPointsForOrder(id); // loyalty points spent on an unpaid order come back
 }
 
 /** The customer's own reads: settle their open checkouts with Safepay, then expire what nobody paid. */
