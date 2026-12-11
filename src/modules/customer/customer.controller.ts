@@ -9,6 +9,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { parseDateRange } from '../reports/reports.helpers.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { segmentOf, isSegment } from '../crm/crm.helpers.js';
+import { loyaltyBadges } from '../loyalty/loyalty.service.js';
 import { loadCrmConfig } from '../crm/crm.service.js';
 import { dedupeCustomers, getCustomerStatsMap, pickCustomerStat } from './customer.stats.js';
 
@@ -65,10 +66,17 @@ export const getCustomers = asyncHandler(async (req: Request, res: Response) => 
 
   const where: any = {};
   if (search) {
-    const cleanSearch = search.replace(/D/g, '');
+    const cleanSearch = search.replace(/\D/g, '');
     where.OR = [
       { name: { contains: search, mode: 'insensitive' } },
-      ...(cleanSearch.length >= 3 ? [{ phone: { contains: cleanSearch } }] : [{ phone: { contains: search, mode: 'insensitive' as const } }]),
+      // Phones are stored as 0300-1234567, so a digits-only search also tries the dashed form.
+      ...(cleanSearch.length >= 3
+        ? [
+            { phone: { contains: cleanSearch } },
+            { phone: { contains: search } },
+            ...(cleanSearch.length > 4 ? [{ phone: { contains: `${cleanSearch.slice(0, 4)}-${cleanSearch.slice(4)}` } }] : []),
+          ]
+        : [{ phone: { contains: search, mode: 'insensitive' as const } }]),
       { email: { contains: search, mode: 'insensitive' } },
     ];
   }
@@ -103,9 +111,10 @@ export const getCustomers = asyncHandler(async (req: Request, res: Response) => 
 
   const total = rows.length;
   const pagedList = rows.slice(skip, skip + Number(limit));
+  const badges = await loyaltyBadges(pagedList.map((r) => r.c.id), scope);
 
   return res.json(ApiResponse.paginated(
-    pagedList.map((r) => ({ ...mapCustomerWithStats(r.c, statsMap, periodActive), segment: r.group })),
+    pagedList.map((r) => ({ ...mapCustomerWithStats(r.c, statsMap, periodActive), segment: r.group, loyalty: badges.get(r.c.id) ?? null })),
     Number(page), Number(limit), total
   ));
 });
@@ -118,9 +127,11 @@ export const getCustomer = asyncHandler(async (req: Request, res: Response) => {
     loadCrmConfig(scope),
   ]);
   if (!c) throw new ApiError('Customer not found', 404);
+  const badge = (await loyaltyBadges([c.id], scope)).get(c.id) ?? null;
   return res.json(ApiResponse.success({
     ...mapCustomerWithStats(c, statsMap),
     segment: segmentOf(pickCustomerStat(c, statsMap), new Date(), config),
+    loyalty: badge,
   }));
 });
 

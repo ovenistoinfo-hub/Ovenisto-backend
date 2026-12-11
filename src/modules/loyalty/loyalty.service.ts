@@ -168,3 +168,36 @@ export async function refundPointsForOrder(orderId: string): Promise<void> {
     console.error('[loyalty] could not refund points for order', orderId, e);
   }
 }
+
+/** Tier + points shown beside a customer, for the branch. Empty when the branch has points off; customers with no member row get no entry. */
+export async function loyaltyBadges(customerIds: string[], outletId: string | null): Promise<Map<string, { tier: string; points: number }>> {
+  const out = new Map<string, { tier: string; points: number }>();
+  if (customerIds.length === 0) return out;
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) return out;
+  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { customerId: true, tier: true, availablePoints: true } });
+  for (const m of members) out.set(m.customerId, { tier: m.tier, points: m.availablePoints });
+  return out;
+}
+
+/** CRM overview block: customers per tier, and points earned / spent in the range. Null when the branch has points off. */
+export async function loyaltyOverview(customerIds: string[], outletId: string | null, gte: Date, lte: Date) {
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) return null;
+  const members = await prisma.loyaltyMember.findMany({ where: { customerId: { in: customerIds } }, select: { tier: true, availablePoints: true } });
+  const order = [...cfg.tiers].sort((a, b) => a.minPoints - b.minPoints).map((t) => t.name);
+  const counts = new Map<string, { customers: number; points: number }>();
+  for (const m of members) {
+    const c = counts.get(m.tier) ?? { customers: 0, points: 0 };
+    c.customers += 1; c.points += m.availablePoints;
+    counts.set(m.tier, c);
+  }
+  const tiers = order.map((name) => ({ name, customers: counts.get(name)?.customers ?? 0, points: counts.get(name)?.points ?? 0 }));
+  const txs = await prisma.loyaltyTransaction.groupBy({
+    by: ['type'],
+    where: { date: { gte, lte }, ...(outletId ? { order: { outletId } } : {}) },
+    _sum: { points: true },
+  });
+  const sum = (t: string) => txs.find((x) => x.type === t)?._sum.points ?? 0;
+  return { tiers, members: members.length, earned: sum('earn'), spent: sum('redeem') - sum('refund') };
+}

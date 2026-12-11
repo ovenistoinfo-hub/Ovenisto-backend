@@ -9,6 +9,7 @@ import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { parseDateRange } from '../reports/reports.helpers.js';
 import { buildCustomerAnalytics } from '../reports/reports.controller.js';
+import { loyaltyOverview } from '../loyalty/loyalty.service.js';
 import { MAX_REPORT_DAYS, buildCallList, rangeTooLong } from './crm.helpers.js';
 import { customerHabits, loadCrmConfig, loadSegmentedCustomers, plannedCalls, segmentSummary, whoToCall } from './crm.service.js';
 
@@ -26,7 +27,10 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
     buildCustomerAnalytics(from, to, scope ?? undefined),
     customerHabits(scope, gte, lte),
   ]);
-  const planned = await plannedCalls(scope, customers, now);
+  const [planned, loyalty] = await Promise.all([
+    plannedCalls(scope, customers, now),
+    loyaltyOverview(customers.map((c) => c.id), scope, gte, lte),
+  ]);
 
   const groupById = new Map(customers.map((c) => [c.id, c.segment]));
   const report = {
@@ -42,5 +46,6 @@ export const getOverview = asyncHandler(async (req: Request, res: Response) => {
     // Planned calls first, then who has gone quiet; nobody twice.
     whoToCall: buildCallList(planned, whoToCall(customers, now, 100)),
     report,
+    loyalty, // null when the branch has points off
   }));
 });
