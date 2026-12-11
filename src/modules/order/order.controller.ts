@@ -20,6 +20,7 @@ import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../
 import { round2 } from '../deals/deal.pricing.js';
 import { computeCogs, splitOrderTotalByLine, orderUsedPaymentMethod, type CogsItem, type CogsRecipe } from '../reports/reports.helpers.js';
 import { sendPushToUser } from '../notifications/push.service.js';
+import { awardPointsForOrder } from '../loyalty/loyalty.service.js';
 import { isOnlinePaid, onlinePaidEditBlock } from '../payments/payment.rules.js';
 
 // ── Enum conversion helpers ──
@@ -1625,6 +1626,7 @@ export async function runOrderStatusPostEffects(
   }
 
   if (newPrismaStatus === 'COMPLETED') {
+    void awardPointsForOrder(order.id); // CRM loyalty: idempotent, never throws
     const updatedReservations = await prismaClient.reservation.findMany({
       where: {
         OR: [

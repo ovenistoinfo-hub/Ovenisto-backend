@@ -1294,7 +1294,12 @@ model LoyaltySettings {
   amountPerPoint  Decimal @default(100) @db.Decimal(10, 2)
   signupBonus     Int     @default(100)
   birthdayBonus   Int     @default(50)
-  tiers           Json    @default("[]")
+  tiers           Json    @default("[]") // [{ name, minPoints, dealId? }], by points earned in the last 12 months
+  // CRM Phase 3: points stay off until a branch Admin switches them on in Settings -> CRM.
+  enabled            Boolean @default(false)
+  redeemRupeesPer100 Int     @default(10) // Rs. off for every 100 points redeemed
+  minRedeemPoints    Int     @default(100)
+  maxRedeemPercent   Int     @default(50) // most of a bill that points may pay
 
   // Relations
   outlet Outlet? @relation(fields: [outletId], references: [id])
@@ -1342,6 +1347,7 @@ model LoyaltyTransaction {
   member LoyaltyMember @relation(fields: [memberId], references: [id])
   order  Order?        @relation(fields: [orderId], references: [id])
 
+  @@unique([orderId, type]) // one earn and one redeem per order, so awarding is idempotent
   @@map("loyalty_transactions")
 }
 
