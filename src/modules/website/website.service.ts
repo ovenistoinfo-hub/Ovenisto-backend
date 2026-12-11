@@ -1,4 +1,5 @@
 import { prisma } from '../../config/database.js';
+import { normalizePkPhone } from './website.helpers.js';
 import { ApiError } from '../../utils/ApiError.js';
 
 export async function getActiveOutlet(outletId: unknown) {
@@ -48,3 +49,15 @@ export async function isFirstWebsiteOrder(prisma: PrismaClient, who: { uid: stri
   return earlier === 0;
 }
 
+
+/**
+ * The Customer row behind a signed-in website account, for loyalty (Rewards page, member-only deals).
+ * Only a phone Firebase has verified by SMS counts: matching on a phone someone typed at checkout would let
+ * anyone claim another customer's points and tier. Google / email accounts have no verified phone, so no rewards.
+ */
+export async function findLoyaltyCustomerId(prisma: PrismaClient, verifiedPhoneClaim: unknown): Promise<string | null> {
+  const local = normalizePkPhone(verifiedPhoneClaim);
+  if (!local) return null;
+  const c = await prisma.customer.findFirst({ where: { OR: [{ phone: local }, { phone: local.replace('-', '') }] }, select: { id: true } });
+  return c?.id ?? null;
+}

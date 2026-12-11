@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { getOutlets, getConfig, getMenu, getDeals, quoteCart, createWebsiteOrder, getWebsiteOrderStatus, createWebsiteReservation, getWebsiteReservationStatus, quoteWebsiteReservation, getMyWebsiteOrders, getMyWebsiteReservations, payWebsiteOrder, payCashWebsiteOrder, getBestSellers, getComingSoon, voteComingSoon, createDishSuggestion, createEventInquiry, getKitchenPosts, getKitchenPost } from './website.controller.js';
+import { getOutlets, getConfig, getMenu, getDeals, quoteCart, createWebsiteOrder, getWebsiteOrderStatus, createWebsiteReservation, getWebsiteReservationStatus, quoteWebsiteReservation, getMyWebsiteOrders, getMyRewards, getMyWebsiteReservations, payWebsiteOrder, payCashWebsiteOrder, getBestSellers, getComingSoon, voteComingSoon, createDishSuggestion, createEventInquiry, getKitchenPosts, getKitchenPost } from './website.controller.js';
 import { requireWebsiteCustomer, optionalWebsiteCustomer } from './website.auth.js';
 import { validateRequest } from '../../middleware/validateRequest.js';
 import { quoteCartSchema, createOrderSchema, reservationSchema, quoteReservationSchema, suggestionSchema, eventInquirySchema, passwordResetRequestSchema, passwordResetVerifySchema, passwordResetConfirmSchema } from './website.schema.js';
@@ -89,11 +89,12 @@ websiteRouter.post('/orders/:id/pay', orderLimiter, requireWebsiteCustomer, payW
 websiteRouter.post('/orders/:id/pay-cash', orderLimiter, requireWebsiteCustomer, payCashWebsiteOrder);
 websiteRouter.get('/orders/:id/status', readLimiter, getWebsiteOrderStatus);
 
-websiteRouter.post('/reservations/quote', quoteLimiter, validateRequest({ body: quoteReservationSchema }), quoteWebsiteReservation);
+websiteRouter.post('/reservations/quote', quoteLimiter, optionalWebsiteCustomer, validateRequest({ body: quoteReservationSchema }), quoteWebsiteReservation);
 websiteRouter.post('/reservations', reservationLimiter, requireWebsiteCustomer, validateRequest({ body: reservationSchema }), createWebsiteReservation);
 websiteRouter.get('/reservations/:id/status', readLimiter, getWebsiteReservationStatus);
 
 websiteRouter.get('/my/orders', readLimiter, requireWebsiteCustomer, getMyWebsiteOrders);
+websiteRouter.get('/my/rewards', readLimiter, requireWebsiteCustomer, getMyRewards);
 websiteRouter.get('/my/reservations', readLimiter, requireWebsiteCustomer, getMyWebsiteReservations);
 
 websiteRouter.get('/best-sellers', readLimiter, getBestSellers);

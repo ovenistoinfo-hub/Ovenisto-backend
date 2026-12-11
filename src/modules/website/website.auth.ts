@@ -31,6 +31,7 @@ export const requireWebsiteCustomer = asyncHandler(async (req: Request, res: Res
     throw ApiError.forbidden('Please verify your email address first. Check your inbox for the link.');
   }
   res.locals.customerUid = claims.uid;
+  res.locals.customerPhone = claims.phone_number ?? null; // verified by Firebase SMS sign-in only
   next();
 });
 
@@ -40,7 +41,10 @@ export const optionalWebsiteCustomer = asyncHandler(async (req: Request, res: Re
   if (token) {
     try {
       const claims = await customerAuth().verifyIdToken(token);
-      if (!isUnverifiedEmailAccount(claims)) res.locals.customerUid = claims.uid;
+      if (!isUnverifiedEmailAccount(claims)) {
+        res.locals.customerUid = claims.uid;
+        res.locals.customerPhone = claims.phone_number ?? null;
+      }
     } catch {
       // An expired token only means no first-order offer on this quote.
     }

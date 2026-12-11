@@ -1,6 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { WebsiteOrderType, WebsiteBookingType, WebsiteConfig, computeDeliveryFee, advanceBlock, firstOrderDiscountAmount, firstOrderLabel } from './website.helpers.js';
-import { getActiveOutlet, getOutletSettings, isFirstWebsiteOrder } from './website.service.js';
+import { getActiveOutlet, getOutletSettings, isFirstWebsiteOrder, findLoyaltyCustomerId } from './website.service.js';
+import { loadCustomerTier } from '../loyalty/loyalty.service.js';
 import { readWebsiteConfig, isAcceptingOrders } from './website.helpers.js';
 import { loadBranchMealTypes, assertServedAt } from '../menu/mealTimes.js';
 import { validateOrderStock } from '../order/order.controller.js';
@@ -20,8 +21,8 @@ function round2(num: number): number {
 // ends the message. Deal lines are not meal-checked (a deal has its own days/time window).
 // `advance`: refuse a dish that must be ordered N hours ahead unless `bookingMs` (null = now) is far enough off.
 // `firstOrder`: the signed-in customer, for the branch's first-order offer (orders only, never bookings).
-export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: string, orderType: WebsiteBookingType, items: any[], dealCode?: string | null, checkStock?: boolean, stockHint?: string, servedAt?: { minute: number; hint: string }, advance?: { bookingMs: number | null; hint: string }, firstOrder?: { uid?: string | null; phone?: string | null } }) {
-  const { outletId, orderType, items, dealCode, checkStock = true, stockHint = '', servedAt, advance, firstOrder } = req;
+export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: string, orderType: WebsiteBookingType, items: any[], dealCode?: string | null, checkStock?: boolean, stockHint?: string, servedAt?: { minute: number; hint: string }, advance?: { bookingMs: number | null; hint: string }, firstOrder?: { uid?: string | null; phone?: string | null }, verifiedPhone?: string | null }) {
+  const { outletId, orderType, items, dealCode, checkStock = true, stockHint = '', servedAt, advance, firstOrder, verifiedPhone } = req;
 
   const outlet = await getActiveOutlet(outletId);
   const settings = await getOutletSettings(outlet.id);
@@ -40,6 +41,9 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
       throw ApiError.badRequest(`We don't have enough stock for these quantities today. Lower a quantity or remove an item. ${stockHint}`.trim());
     }
   }
+
+  // Loyalty tier for member-only deals: from the SMS-verified phone only (see findLoyaltyCustomerId).
+  const customerTier = await loadCustomerTier(await findLoyaltyCustomerId(prisma, verifiedPhone), outlet.id);
 
   const itemsData: any[] = [];
   const linesOut: any[] = [];
@@ -147,7 +151,7 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
       }
     }
     
-    const validatedDealItems = await revalidateDealLines(prisma, orderType, dealItems);
+    const validatedDealItems = await revalidateDealLines(prisma, orderType, dealItems, customerTier);
     
     for (const dItem of validatedDealItems) {
       const price = dItem.price ?? 0;
@@ -192,7 +196,7 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
 
   const subtotal = round2(keyedItemsData.reduce((sum, item) => sum + (item.price * item.qty) - item.discount, 0));
   
-  const orderDiscount = hasLineDeal ? null : await resolveOrderDiscount(prisma, { enteredCode: dealCode, outletId: outlet.id, orderType, subtotal });
+  const orderDiscount = hasLineDeal ? null : await resolveOrderDiscount(prisma, { enteredCode: dealCode, outletId: outlet.id, orderType, subtotal, customerTier });
   let discount = orderDiscount?.amount ?? 0;
   let appliedDeal = orderDiscount ? { dealId: orderDiscount.dealId as string | null, code: orderDiscount.code, dealName: orderDiscount.dealName } : null;
 

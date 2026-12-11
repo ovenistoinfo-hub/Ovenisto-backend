@@ -6,7 +6,8 @@ import { ApiResponse } from '../../utils/ApiResponse.js';
 import { buildPublicMenu } from '../menu/publicMenu.js';
 import { loadBranchMealTypes } from '../menu/mealTimes.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } from '../deals/deal.pricing.js';
-import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer } from './website.service.js';
+import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
+import { getCustomerLoyalty } from '../loyalty/loyalty.service.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
 import { emitOrderEvent } from '../../socket.js';
@@ -166,6 +167,7 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
+    verifiedPhone: res.locals.customerPhone ?? null,
   });
   
   // Return format omitting outlet and itemsData
@@ -205,6 +207,7 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
     outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     firstOrder: { uid: res.locals.customerUid ?? null, phone },
+    verifiedPhone: res.locals.customerPhone ?? null,
   });
 
   if (!priced.acceptingOrders) {
@@ -398,6 +401,43 @@ function signedInUid(res: Response): string {
   return uid;
 }
 
+/**
+ * GET /website/my/rewards?outletId= — the signed-in customer's points, tier and member-only deals at that branch.
+ * Needs an SMS-verified phone (see findLoyaltyCustomerId); anyone else gets `{ member: false }`.
+ */
+export const getMyRewards = asyncHandler(async (req: Request, res: Response) => {
+  signedInUid(res);
+  const outlet = await getActiveOutlet(req.query.outletId);
+  res.setHeader('Cache-Control', 'no-store');
+  const customerId = await findLoyaltyCustomerId(prisma, res.locals.customerPhone);
+  if (!customerId) { res.json(ApiResponse.success({ member: false, reason: res.locals.customerPhone ? 'none' : 'unverified-phone' })); return; }
+  const loyalty = await getCustomerLoyalty(customerId, outlet.id);
+  if (!loyalty.enabled) { res.json(ApiResponse.success({ member: false, reason: 'off' })); return; }
+  const deals = await prisma.deal.findMany({
+    where: {
+      status: { not: 'archived' }, isActive: true, tiers: { has: loyalty.tier },
+      type: { notIn: ['PROMO_CODE', 'MIN_SPEND', 'ORDER_DISCOUNT'] },
+      OR: [{ outletIds: { isEmpty: true } }, { outletIds: { has: outlet.id } }],
+    },
+    include: {
+      components: { orderBy: { displayOrder: 'asc' as const } },
+      bogoItems: { orderBy: { displayOrder: 'asc' as const } },
+      optionGroups: { orderBy: { displayOrder: 'asc' as const }, include: { options: { orderBy: { displayOrder: 'asc' as const } } } },
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  const live = deals.filter((d: any) => isDealCurrentlyValid(d).valid);
+  res.json(ApiResponse.success({
+    member: true,
+    points: loyalty.availablePoints,
+    tier: loyalty.tier,
+    nextTier: loyalty.nextTier,
+    earnedLast12Months: loyalty.earnedLast12Months,
+    redeemRupeesPer100: loyalty.redeemRupeesPer100,
+    deals: live.map((d: any) => mapDealOutPublic(d, 'Delivery')),
+  }));
+});
+
 export const getMyWebsiteOrders = asyncHandler(async (req: Request, res: Response) => {
   const uid = signedInUid(res);
   await refreshPaymentOrders({ customerUid: uid });
@@ -489,7 +529,7 @@ export const quoteWebsiteReservation = asyncHandler(async (req: Request, res: Re
   const servedAt = time ? { minute: toMinutes(time), hint: RESERVATION_MEAL_HINT } : undefined;
   // With the date too, a dish that must be booked hours ahead is checked against the booking.
   const advance = time && date ? { bookingMs: pktSlotToMs(date, time), hint: RESERVATION_MEAL_HINT } : undefined;
-  const priced = await priceWebsiteCart(prisma, { outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT, servedAt, advance });
+  const priced = await priceWebsiteCart(prisma, { outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT, servedAt, advance, verifiedPhone: res.locals.customerPhone ?? null });
   res.json(ApiResponse.success({
     acceptingReservations,
     lines: priced.lines,
@@ -572,6 +612,7 @@ export const createWebsiteReservation = asyncHandler(async (req: Request, res: R
         outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT,
         servedAt: { minute: toMinutes(time), hint: RESERVATION_MEAL_HINT },
         advance: { bookingMs: pktSlotToMs(date, time), hint: RESERVATION_MEAL_HINT },
+        verifiedPhone: res.locals.customerPhone ?? null,
       })
     : null;
   if (priced && !priced.meetsMinOrder) {

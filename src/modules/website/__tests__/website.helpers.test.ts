@@ -481,3 +481,11 @@ describe('pktDateStr', () => {
     expect(pktDateStr(Date.UTC(2026, 9, 24, 19, 0))).toBe('2026-10-25');
   });
 });
+
+describe('normalizePkPhone for a Firebase phone claim', () => {
+  it('turns +92 numbers into the stored 03XX-XXXXXXX form', () => {
+    expect(normalizePkPhone('+923001234567')).toBe('0300-1234567');
+    expect(normalizePkPhone(undefined)).toBeNull();
+    expect(normalizePkPhone('+14155550123')).toBeNull();
+  });
+});
