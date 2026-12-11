@@ -812,8 +812,7 @@ async function loadAdvanceReservation(reservationId: unknown, scope: string | nu
   return reservation;
 }
 
-/** POST /api/orders */
-export const createOrder = asyncHandler(async (req: Request, res: Response) => {
+const createOrderInner = async (req: Request, res: Response): Promise<void> => {
   const {
     customerName, phone, customerId, type, subtotal, discount, tax, total,
     paymentMethod, tableNumber, deliveryAddress, riderId, staffName,
@@ -1032,6 +1031,25 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
     }, [order.outletId]);
   }
   res.status(201).json(ApiResponse.created(created, 'Order created'));
+};
+
+// A slow save makes the client resend the same clientRequestId while the first request is still running. Without
+// this the second one finds no order yet, and (with loyalty points) the first has already taken the points, so it
+// failed with "0 points". Now the second waits for the first, then the idempotency check returns the saved order.
+const createsInFlight = new Set<string>();
+
+/** POST /api/orders */
+export const createOrder = asyncHandler(async (req: Request, res: Response) => {
+  const id = typeof req.body?.clientRequestId === 'string' ? req.body.clientRequestId : null;
+  if (id) {
+    for (let waited = 0; createsInFlight.has(id) && waited < 120_000; waited += 500) await new Promise((r) => setTimeout(r, 500));
+    createsInFlight.add(id);
+  }
+  try {
+    await createOrderInner(req, res);
+  } finally {
+    if (id) createsInFlight.delete(id);
+  }
 });
 
 /** PUT /api/orders/:id */
