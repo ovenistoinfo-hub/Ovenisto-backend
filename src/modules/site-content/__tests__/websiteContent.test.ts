@@ -14,6 +14,21 @@ describe('parseWebsiteContent', () => {
     expect(out.hero.images).toEqual(['https://a.test/1.jpg']);
   });
 
+  it('normalises WhatsApp numbers and drops bad links and numbers', () => {
+    const id = '11111111-1111-1111-1111-111111111111';
+    const out = parseWebsiteContent({ whatsapp: { [id]: '+92 300 1234567', other: '123' }, social: { facebook: 'https://www.facebook.com/ovenisto', instagram: 'https://evil.test/x' } });
+    expect(out.whatsapp).toEqual({ [id]: '03001234567' });
+    expect(out.social.facebook).toBe('https://www.facebook.com/ovenisto');
+    expect(out.social.instagram).toBe('');
+  });
+
+  it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
+    const { social, whatsapp, ...older } = EMPTY_WEBSITE_CONTENT;
+    expect(websiteContentSchema.safeParse(older).success).toBe(true);
+    expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
+    expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
+  });
+
   it('refuses a save with a non-https image or too many photos', () => {
     expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, logo: 'http://a.test/l.png' }).success).toBe(false);
     const images = Array.from({ length: 6 }, (_, i) => `https://a.test/${i}.jpg`);

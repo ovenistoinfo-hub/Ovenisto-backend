@@ -7,6 +7,31 @@ import { z } from 'zod';
 const image = z.string().url().startsWith('https://').max(500);
 const text = (max: number) => z.string().trim().max(max);
 
+/** Empty, or an https link on that platform, so the footer can't be pointed at another site. */
+const socialLink = (...hosts: string[]) => text(200).refine((v) => {
+  if (!v) return true;
+  try {
+    const url = new URL(v);
+    const host = url.hostname.replace(/^www\./, '').replace(/^m\./, '');
+    return url.protocol === 'https:' && hosts.includes(host);
+  } catch {
+    return false;
+  }
+}, `Paste the full https link from ${hosts[0]}`);
+
+/** A Pakistani mobile, stored as 03XXXXXXXXX ("+92 300 1234567" is accepted), or empty. */
+const whatsappNumber = z.string().transform((v) => v.replace(/[\s-]/g, '').replace(/^(\+92|0092|92)/, '0'))
+  .refine((v) => v === '' || /^03\d{9}$/.test(v), 'Enter a mobile number like 0300-1234567');
+
+const socialSchema = z.object({
+  facebook: socialLink('facebook.com', 'fb.com'),
+  instagram: socialLink('instagram.com'),
+  tiktok: socialLink('tiktok.com'),
+  youtube: socialLink('youtube.com', 'youtu.be'),
+});
+/** WhatsApp number per branch, keyed by outlet id. */
+const whatsappSchema = z.record(z.string().uuid(), whatsappNumber);
+
 export const websiteContentSchema = z.object({
   brandName: text(40),
   showName: z.boolean(),
@@ -22,13 +47,18 @@ export const websiteContentSchema = z.object({
     primaryLabel: text(24),
     secondaryLabel: text(24),
   }),
+  // Optional in a save: a page that doesn't know them leaves the stored ones alone.
+  social: socialSchema.optional(),
+  whatsapp: whatsappSchema.optional(),
 });
 
-export type WebsiteContent = z.infer<typeof websiteContentSchema>;
+export type WebsiteContent = Required<z.infer<typeof websiteContentSchema>>;
 
 export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   brandName: '', showName: true, logo: null, logoDark: null, icon: null,
   hero: { images: [], kicker: '', heading1: '', heading2: '', text: '', primaryLabel: '', secondaryLabel: '' },
+  social: { facebook: '', instagram: '', tiktok: '', youtube: '' },
+  whatsapp: {},
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -58,5 +88,11 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       primaryLabel: pick(hs.primaryLabel, h.primaryLabel, ''),
       secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
     },
+    social: Object.fromEntries(
+      Object.entries(socialSchema.shape).map(([key, schema]) => [key, pick(schema, obj(r.social)[key], '')]),
+    ) as WebsiteContent['social'],
+    whatsapp: Object.fromEntries(
+      Object.entries(obj(r.whatsapp)).map(([id, v]) => [id, pick(whatsappNumber, v, '')]).filter(([, v]) => v),
+    ),
   };
 }
