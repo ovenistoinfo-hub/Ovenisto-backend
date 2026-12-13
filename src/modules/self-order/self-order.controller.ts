@@ -216,19 +216,23 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
 
   let computedSubtotal = 0;
   const itemsData = plainItems.map((item: any) => {
-    const menuItem = item.menuItemId ? menuItemById.get(item.menuItemId) : undefined;
-    if (item.menuItemId && !menuItem) {
+    // A line with no real menu item would be saved at Rs 0 with a name the customer typed.
+    if (!item.menuItemId) throw ApiError.badRequest('Item missing menuItemId');
+    const menuItem = menuItemById.get(item.menuItemId);
+    if (!menuItem) {
       throw ApiError.badRequest(`Item "${item.name || 'unknown'}" is no longer available`);
     }
-    if (menuItem) assertServedAt(menuItem, mealTypes, nowMinute, 'Please remove it from your order.');
+    assertServedAt(menuItem, mealTypes, nowMinute, 'Please remove it from your order.');
 
-    let unitPrice = menuItem ? Number(menuItem.price) : 0;
+    let unitPrice = Number(menuItem.price);
     let variantId: string | null = null;
-    if (item.variantId && menuItem) {
+    let lineName: string = menuItem.name;
+    if (item.variantId) {
       const variant = menuItem.variants.find((v) => v.id === item.variantId);
       if (!variant) throw ApiError.badRequest(`Selected size for "${menuItem.name}" is no longer available`);
       unitPrice = Number(variant.price);
       variantId = variant.id;
+      lineName = `${menuItem.name} (${variant.name})`;
     }
 
     const modifierNames: string[] = [];
@@ -247,7 +251,7 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
     return {
       menuItemId: item.menuItemId || null,
       variantId,
-      name: item.name,
+      name: lineName,
       price: unitPrice,
       qty,
       discount: 0,

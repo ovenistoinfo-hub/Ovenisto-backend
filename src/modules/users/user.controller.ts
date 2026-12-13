@@ -12,6 +12,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import type { CreateUserInput, UpdateUserInput, UserQueryInput } from '../auth/auth.schema.js';
 import { UserRole } from '@prisma/client';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
+import { userAccessError } from './user.access.js';
 
 // Map frontend role string to Prisma enum
 function toPrismaRole(role: string): UserRole {
@@ -183,6 +184,12 @@ export const getUser = asyncHandler(async (req: Request, res: Response) => {
   if (!user) {
     throw ApiError.notFound('User not found');
   }
+  const denied = userAccessError({
+    actorRole: req.user?.role ?? '',
+    scope: resolveOutletScope(req),
+    target: { role: toFrontendRole(user.role), outletId: user.outletId },
+  });
+  if (denied) throw ApiError.notFound('User not found');
 
   res.json(ApiResponse.success(mapUser(user)));
 });
@@ -199,6 +206,11 @@ export const createUser = asyncHandler(async (req: Request, res: Response) => {
   if (['Super Admin', 'Admin'].includes(input.role) && !['Super Admin', 'Admin'].includes(actorRole ?? '')) {
     throw ApiError.forbidden('Only an Admin or Super Admin can create an owner account');
   }
+  // Only a Super Admin gives the Super Admin role, and a branch user creates only in their own branch.
+  const createScope = resolveOutletScope(req);
+  const createDenied = userAccessError({ actorRole: actorRole ?? '', scope: createScope, newRole: input.role, newOutletId: input.outletId });
+  if (createDenied) throw ApiError.forbidden(createDenied);
+  if (createScope && !input.outletId) input.outletId = createScope;
 
   // Check if email already exists
   const existing = await prisma.user.findUnique({ where: { email: input.email.toLowerCase() } });
@@ -324,6 +336,16 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   if (!existing) {
     throw ApiError.notFound('User not found');
   }
+  // Before anything else: who may edit this account, and may they set this role / branch.
+  const editDenied = userAccessError({
+    actorRole: req.user?.role ?? '',
+    scope: resolveOutletScope(req),
+    target: { role: toFrontendRole(existing.role), outletId: existing.outletId },
+    newRole: input.role,
+    newOutletId: input.outletId,
+  });
+  if (editDenied === 'User not found') throw ApiError.notFound(editDenied);
+  if (editDenied) throw ApiError.forbidden(editDenied);
 
   // If email is being changed, check it's not taken
   if (input.email && input.email.toLowerCase() !== existing.email) {
@@ -403,10 +425,13 @@ export const deleteUser = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.notFound('User not found');
   }
 
-  const scope = resolveOutletScope(req);
-  if (scope && user.outletId !== scope) {
-    throw ApiError.notFound('User not found');
-  }
+  const deleteDenied = userAccessError({
+    actorRole: req.user?.role ?? '',
+    scope: resolveOutletScope(req),
+    target: { role: toFrontendRole(user.role), outletId: user.outletId },
+  });
+  if (deleteDenied === 'User not found') throw ApiError.notFound(deleteDenied);
+  if (deleteDenied) throw ApiError.forbidden(deleteDenied);
 
   await prisma.$transaction(async (tx) => {
     // 1. Unlink linked Employee (sets userId to null so Employee profile remains intact)

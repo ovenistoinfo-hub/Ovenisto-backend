@@ -9,6 +9,7 @@
  */
 
 import { Router } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validateRequest.js';
@@ -32,7 +33,18 @@ import {
 const router = Router();
 
 // Public routes
-router.post('/login', validateRequest({ body: loginSchema }), login);
+// Wrong passwords only: 10 per 15 minutes for one email from one address. A whole restaurant shares one
+// address, so the email is part of the key and a correct login never counts.
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${String(req.body?.email ?? '').trim().toLowerCase()}`,
+  message: { success: false, error: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' },
+});
+router.post('/login', loginLimiter, validateRequest({ body: loginSchema }), login);
 router.post('/refresh', validateRequest({ body: refreshTokenSchema }), refreshAccessToken);
 
 // Protected routes

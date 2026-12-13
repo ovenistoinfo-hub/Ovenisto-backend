@@ -6,6 +6,7 @@
 import { Router } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../middleware/authenticate.js';
+import { authorize } from '../../middleware/authorize.js';
 import { uploadImage, deleteImage } from './upload.controller.js';
 
 const router = Router();
@@ -24,6 +25,6 @@ const upload = multer({
 });
 
 router.post('/image', authenticate, upload.single('image'), uploadImage);
-router.delete('/image', authenticate, deleteImage);
+router.delete('/image', authenticate, authorize(['Super Admin', 'Admin', 'Manager']), deleteImage);
 
 export default router;
