@@ -1,0 +1,62 @@
+/**
+ * Chain-wide website branding edited by staff: logo and the home page hero. An empty value means
+ * "use what the website ships with", so a branch that never opens the page changes nothing.
+ */
+import { z } from 'zod';
+
+const image = z.string().url().startsWith('https://').max(500);
+const text = (max: number) => z.string().trim().max(max);
+
+export const websiteContentSchema = z.object({
+  brandName: text(40),
+  showName: z.boolean(),
+  logo: image.nullable(),
+  logoDark: image.nullable(),
+  icon: image.nullable(),
+  hero: z.object({
+    images: z.array(image).max(5, 'At most 5 photos'),
+    kicker: text(60),
+    heading1: text(40),
+    heading2: text(40),
+    text: text(200),
+    primaryLabel: text(24),
+    secondaryLabel: text(24),
+  }),
+});
+
+export type WebsiteContent = z.infer<typeof websiteContentSchema>;
+
+export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
+  brandName: '', showName: true, logo: null, logoDark: null, icon: null,
+  hero: { images: [], kicker: '', heading1: '', heading2: '', text: '', primaryLabel: '', secondaryLabel: '' },
+};
+
+/** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
+export function parseWebsiteContent(raw: unknown): WebsiteContent {
+  const obj = (v: unknown) => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {});
+  const pick = <T>(schema: z.ZodType<T>, value: unknown, fallback: T): T => {
+    const r = schema.safeParse(value);
+    return r.success ? r.data : fallback;
+  };
+  const r = obj(raw);
+  const h = obj(r.hero);
+  const s = websiteContentSchema.shape;
+  const hs = s.hero.shape;
+  const e = EMPTY_WEBSITE_CONTENT;
+  return {
+    brandName: pick(s.brandName, r.brandName, e.brandName),
+    showName: pick(s.showName, r.showName, e.showName),
+    logo: pick(s.logo, r.logo, e.logo),
+    logoDark: pick(s.logoDark, r.logoDark, e.logoDark),
+    icon: pick(s.icon, r.icon, e.icon),
+    hero: {
+      images: Array.isArray(h.images) ? h.images.filter((u): u is string => image.safeParse(u).success).slice(0, 5) : [],
+      kicker: pick(hs.kicker, h.kicker, ''),
+      heading1: pick(hs.heading1, h.heading1, ''),
+      heading2: pick(hs.heading2, h.heading2, ''),
+      text: pick(hs.text, h.text, ''),
+      primaryLabel: pick(hs.primaryLabel, h.primaryLabel, ''),
+      secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
+    },
+  };
+}

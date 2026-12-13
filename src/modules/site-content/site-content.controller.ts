@@ -9,6 +9,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { toVideoEmbedUrl } from './site-content.helpers.js';
+import { parseWebsiteContent, type WebsiteContent } from './websiteContent.js';
 
 /** GET /api/site-content/coming-soon — every dish, hidden ones last. */
 export const listComingSoon = asyncHandler(async (_req: Request, res: Response) => {
@@ -125,4 +126,18 @@ export const deleteKitchenPost = asyncHandler(async (req: Request, res: Response
   const deleted = await prisma.kitchenPost.deleteMany({ where: { id: req.params.id } });
   if (deleted.count === 0) throw ApiError.notFound('Post not found');
   res.json(ApiResponse.success(null, 'Post removed'));
+});
+
+/** GET /api/site-content/website — logo and hero, chain-wide. */
+export const getWebsiteContent = asyncHandler(async (_req: Request, res: Response) => {
+  const row = await prisma.siteContent.findUnique({ where: { id: 'website' } });
+  res.json(ApiResponse.success(parseWebsiteContent(row?.data)));
+});
+
+export const updateWebsiteContent = asyncHandler(async (req: Request, res: Response) => {
+  const row = await prisma.siteContent.findUnique({ where: { id: 'website' } });
+  // Keys this page doesn't edit (later sections) are kept.
+  const data = { ...((row?.data as Record<string, unknown> | undefined) ?? {}), ...(req.body as WebsiteContent) };
+  await prisma.siteContent.upsert({ where: { id: 'website' }, create: { id: 'website', data }, update: { data } });
+  res.json(ApiResponse.success(parseWebsiteContent(data), 'Website updated'));
 });

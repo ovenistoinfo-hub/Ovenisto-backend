@@ -1,6 +1,7 @@
 import { Request, Response } from 'express';
 import { PrismaClient, Prisma } from '@prisma/client';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import { parseWebsiteContent } from '../site-content/websiteContent.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { buildPublicMenu } from '../menu/publicMenu.js';
@@ -810,6 +811,13 @@ export const createEventInquiry = asyncHandler(async (req: Request, res: Respons
 
 
 const PUBLIC_POST_SELECT = { id: true, title: true, body: true, images: true, videoUrl: true, createdAt: true } as const;
+
+/** GET /website/content — the chain's logo and hero; empty values mean "use the built-in ones". */
+export const getSiteContent = asyncHandler(async (_req: Request, res: Response) => {
+  const row = await prisma.siteContent.findUnique({ where: { id: 'website' } });
+  res.setHeader('Cache-Control', 'no-cache');
+  res.json(ApiResponse.success(parseWebsiteContent(row?.data)));
+});
 
 /** GET /website/kitchen-posts?limit= — published "Inside our kitchen" posts, newest first (max 50). */
 export const getKitchenPosts = asyncHandler(async (req: Request, res: Response) => {

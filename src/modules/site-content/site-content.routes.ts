@@ -7,7 +7,9 @@ import {
   listComingSoon, createComingSoon, updateComingSoon, deleteComingSoon,
   listSuggestions, deleteSuggestion, listEventInquiries, updateEventInquiry,
   listKitchenPosts, createKitchenPost, updateKitchenPost, deleteKitchenPost,
+  getWebsiteContent, updateWebsiteContent,
 } from './site-content.controller.js';
+import { websiteContentSchema } from './websiteContent.js';
 import { toVideoEmbedUrl } from './site-content.helpers.js';
 
 // Website content is edited by whoever edits the branch's website settings; event inquiries are
@@ -63,3 +65,8 @@ siteContentRouter.get('/kitchen-posts', authorize(CONTENT_ROLES), listKitchenPos
 siteContentRouter.post('/kitchen-posts', authorize(CONTENT_ROLES), validateRequest({ body: postCreate }), createKitchenPost);
 siteContentRouter.put('/kitchen-posts/:id', authorize(CONTENT_ROLES), validateRequest({ body: postUpdate }), updateKitchenPost);
 siteContentRouter.delete('/kitchen-posts/:id', authorize(CONTENT_ROLES), deleteKitchenPost);
+
+// The logo and hero are the whole chain's face, so a branch Manager can't change them.
+const BRAND_ROLES = ['Super Admin', 'Admin'];
+siteContentRouter.get('/website', authorize(BRAND_ROLES), getWebsiteContent);
+siteContentRouter.put('/website', authorize(BRAND_ROLES), validateRequest({ body: websiteContentSchema }), updateWebsiteContent);

@@ -1031,6 +1031,15 @@ model KitchenPost {
   @@map("kitchen_posts")
 }
 
+// Chain-wide website branding (logo, hero). One row, id "website".
+model SiteContent {
+  id        String   @id
+  data      Json     @default("{}")
+  updatedAt DateTime @updatedAt
+
+  @@map("site_content")
+}
+
 // Website "Which new dish should we start?" box.
 model DishSuggestion {
   id        String   @id @default(uuid())
