@@ -1519,12 +1519,18 @@ export const getSalesByStaff = asyncHandler(async (req: Request, res: Response) 
     staffId: string | null; name: string;
     orders: number; sale: number; cost: number; sources: Set<string>;
   }
+  const accounts = await prisma.user.findMany({
+    where: { id: { in: [...new Set(filtered.map((o) => o.staffId).filter((x): x is string => !!x))] } },
+    select: { id: true, name: true },
+  });
+  const accountName = new Map(accounts.map((u) => [u.id, u.name]));
+
   const byStaff = new Map<string, StaffAgg>();
   for (const o of filtered) {
     const key = o.staffId ?? `__unassigned__:${o.staffName ?? 'Unknown'}`;
     let agg = byStaff.get(key);
     if (!agg) {
-      agg = { staffId: o.staffId ?? null, name: o.staffName ?? 'Unassigned', orders: 0, sale: 0, cost: 0, sources: new Set() };
+      agg = { staffId: o.staffId ?? null, name: (o.staffId && accountName.get(o.staffId)) || o.staffName || 'Unassigned', orders: 0, sale: 0, cost: 0, sources: new Set() };
       byStaff.set(key, agg);
     }
     agg.orders += 1;

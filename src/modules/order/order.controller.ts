@@ -15,6 +15,7 @@ import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitSelfOrderEventForOrder } from '../self-order/self-order.socket.js';
 import { requiresAcceptance, isAwaitingAcceptance, canApproveOrder, AWAITING_ACCEPTANCE_WHERE, isUnpaidWebsitePickup, UNPAID_WEBSITE_PICKUP_MESSAGE } from './order.acceptance.js';
+import { invalidOrderMoney } from './order.money.js';
 import { isTrackedAdvance } from '../reservations/reservation.advance.js';
 import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../deals/deal.revalidate.js';
 import { round2 } from '../deals/deal.pricing.js';
@@ -822,6 +823,8 @@ const createOrderInner = async (req: Request, res: Response): Promise<void> => {
 
   if (!items?.length) throw ApiError.badRequest('Order must have at least one item');
   if (total === undefined || total === null) throw ApiError.badRequest('Total is required');
+  const badMoney = invalidOrderMoney(req.body);
+  if (badMoney) throw ApiError.badRequest(badMoney);
 
   // Idempotency for the offline order queue (POS/WaiterPanel): a client that timed out waiting
   // for a response (but whose request actually landed) will resend the identical order with the
@@ -1055,6 +1058,8 @@ export const createOrder = asyncHandler(async (req: Request, res: Response) => {
 /** PUT /api/orders/:id */
 export const updateOrder = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
+  const badMoney = invalidOrderMoney(req.body);
+  if (badMoney) throw ApiError.badRequest(badMoney);
   const existing = await prisma.order.findUnique({ where: { id } });
   if (!existing) throw ApiError.notFound('Order not found');
   const scope = resolveOutletScope(req);

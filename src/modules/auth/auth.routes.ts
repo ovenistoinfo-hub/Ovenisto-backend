@@ -33,11 +33,12 @@ import {
 const router = Router();
 
 // Public routes
-// Wrong passwords only: 10 per 15 minutes for one email from one address. A whole restaurant shares one
+// Wrong passwords only: 5 per 15 minutes for one email from one address (staging lets about double
+// through, see the 2026-12-13 QA report). A whole restaurant shares one
 // address, so the email is part of the key and a correct login never counts.
 const loginLimiter = rateLimit({
   windowMs: 15 * 60_000,
-  limit: 10,
+  limit: 5,
   skipSuccessfulRequests: true,
   standardHeaders: true,
   legacyHeaders: false,
