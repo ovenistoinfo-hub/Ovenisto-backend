@@ -23,7 +23,7 @@ describe('parseWebsiteContent', () => {
   });
 
   it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
-    const { social, whatsapp, announcement: _announcement, ...older } = EMPTY_WEBSITE_CONTENT;
+    const { social, whatsapp, announcement: _announcement, faqs: _faqs, ...older } = EMPTY_WEBSITE_CONTENT;
     expect(websiteContentSchema.safeParse(older).success).toBe(true);
     expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
     expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
@@ -35,6 +35,13 @@ describe('parseWebsiteContent', () => {
     for (const link of ['https://evil.test', '//evil.test', 'javascript:alert(1)']) {
       expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, announcement: { ...a, link } }).success).toBe(false);
     }
+  });
+
+  it('keeps only complete questions, at most 12', () => {
+    const out = parseWebsiteContent({ faqs: [{ q: ' Hours? ', a: 'Daily' }, { q: 'No answer', a: '' }, { q: '', a: 'x' }, 7] });
+    expect(out.faqs).toEqual([{ q: 'Hours?', a: 'Daily' }]);
+    const many = Array.from({ length: 13 }, () => ({ q: 'q', a: 'a' }));
+    expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, faqs: many }).success).toBe(false);
   });
 
   it('refuses a save with a non-https image or too many photos', () => {

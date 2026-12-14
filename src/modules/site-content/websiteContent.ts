@@ -31,6 +31,9 @@ const announcementSchema = z.object({
   until: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/, 'Pick a date'),
 });
 
+/** One question for the Contact page. A row with an empty question or answer is dropped on read. */
+const faqSchema = z.object({ q: text(120), a: text(500) });
+
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
   instagram: socialLink('instagram.com'),
@@ -58,6 +61,7 @@ export const websiteContentSchema = z.object({
   // Optional in a save: a page that doesn't know them leaves the stored ones alone.
   social: socialSchema.optional(),
   announcement: announcementSchema.optional(),
+  faqs: z.array(faqSchema).max(12, 'At most 12 questions').optional(),
   whatsapp: whatsappSchema.optional(),
 });
 
@@ -69,6 +73,7 @@ export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   social: { facebook: '', instagram: '', tiktok: '', youtube: '' },
   whatsapp: {},
   announcement: { on: false, text: '', link: '', until: '' },
+  faqs: [],
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -99,6 +104,10 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
     },
     announcement: pick(announcementSchema, r.announcement, e.announcement),
+    faqs: (Array.isArray(r.faqs) ? r.faqs : [])
+      .map((f) => faqSchema.safeParse(f))
+      .flatMap((x) => (x.success && x.data.q && x.data.a ? [x.data] : []))
+      .slice(0, 12),
     social: Object.fromEntries(
       Object.entries(socialSchema.shape).map(([key, schema]) => [key, pick(schema, obj(r.social)[key], '')]),
     ) as WebsiteContent['social'],
