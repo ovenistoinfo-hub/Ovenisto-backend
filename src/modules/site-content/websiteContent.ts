@@ -39,6 +39,15 @@ export const BANNER_PAGES = ['menu', 'reservation', 'about', 'contact', 'events'
 const bannerSchema = z.object({ image: image.nullable(), title: text(40), subtitle: text(120) });
 const emptyBanner = { image: null, title: '', subtitle: '' };
 
+/** Home sections staff can show, hide, reorder and re-word. */
+export const HOME_SECTIONS = ['deals', 'best', 'menu', 'gift', 'new', 'advance', 'soon', 'events', 'how', 'kitchen', 'visit'] as const;
+const homeSchema = z.object({
+  order: z.array(z.enum(HOME_SECTIONS)).max(HOME_SECTIONS.length),
+  hidden: z.array(z.enum(HOME_SECTIONS)).max(HOME_SECTIONS.length),
+  titles: z.record(z.enum(HOME_SECTIONS), z.object({ title: text(60), subtitle: text(160) })),
+});
+const emptyHome = { order: [], hidden: [], titles: {} };
+
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
   instagram: socialLink('instagram.com'),
@@ -68,6 +77,7 @@ export const websiteContentSchema = z.object({
   announcement: announcementSchema.optional(),
   faqs: z.array(faqSchema).max(12, 'At most 12 questions').optional(),
   banners: z.record(z.enum(BANNER_PAGES), bannerSchema).optional(),
+  home: homeSchema.optional(),
   whatsapp: whatsappSchema.optional(),
 });
 
@@ -81,6 +91,7 @@ export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   announcement: { on: false, text: '', link: '', until: '' },
   faqs: [],
   banners: {},
+  home: emptyHome,
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -111,6 +122,15 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
     },
     announcement: pick(announcementSchema, r.announcement, e.announcement),
+    home: (() => {
+      const h = obj(r.home);
+      const keys = new Set<string>(HOME_SECTIONS);
+      const list = (v: unknown) => [...new Set(Array.isArray(v) ? v.filter((k): k is (typeof HOME_SECTIONS)[number] => typeof k === 'string' && keys.has(k)) : [])];
+      const titles = Object.fromEntries(
+        HOME_SECTIONS.map((k) => [k, pick(homeSchema.shape.titles.valueSchema, obj(h.titles)[k], { title: '', subtitle: '' })]).filter(([, t]) => (t as { title: string }).title || (t as { subtitle: string }).subtitle),
+      );
+      return { order: list(h.order), hidden: list(h.hidden), titles };
+    })(),
     banners: Object.fromEntries(
       BANNER_PAGES.map((k) => [k, pick(bannerSchema, obj(r.banners)[k], emptyBanner)]).filter(([, b]) => (b as typeof emptyBanner).image || (b as typeof emptyBanner).title || (b as typeof emptyBanner).subtitle),
     ),

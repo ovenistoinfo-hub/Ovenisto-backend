@@ -23,7 +23,7 @@ describe('parseWebsiteContent', () => {
   });
 
   it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
-    const { social, whatsapp, announcement: _announcement, faqs: _faqs, banners: _banners, ...older } = EMPTY_WEBSITE_CONTENT;
+    const { social, whatsapp, announcement: _announcement, faqs: _faqs, banners: _banners, home: _home, ...older } = EMPTY_WEBSITE_CONTENT;
     expect(websiteContentSchema.safeParse(older).success).toBe(true);
     expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
     expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
@@ -48,6 +48,12 @@ describe('parseWebsiteContent', () => {
     const out = parseWebsiteContent({ banners: { contact: { image: 'https://a.test/c.jpg', title: ' Hello ', subtitle: '' }, menu: { image: null, title: '', subtitle: '' }, nowhere: { image: null, title: 'x', subtitle: '' } } });
     expect(out.banners).toEqual({ contact: { image: 'https://a.test/c.jpg', title: 'Hello', subtitle: '' } });
     expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, banners: { nowhere: { image: null, title: '', subtitle: '' } } }).success).toBe(false);
+  });
+
+  it('keeps home sections that exist, once each, and only worded titles', () => {
+    const out = parseWebsiteContent({ home: { order: ['visit', 'visit', 'nope', 'deals'], hidden: ['soon', 'x'], titles: { deals: { title: ' Big deals ', subtitle: '' }, menu: { title: '', subtitle: '' } } } });
+    expect(out.home).toEqual({ order: ['visit', 'deals'], hidden: ['soon'], titles: { deals: { title: 'Big deals', subtitle: '' } } });
+    expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, home: { order: ['nope'], hidden: [], titles: {} } }).success).toBe(false);
   });
 
   it('refuses a save with a non-https image or too many photos', () => {
