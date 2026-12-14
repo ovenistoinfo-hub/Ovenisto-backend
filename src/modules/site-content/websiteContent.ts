@@ -23,6 +23,14 @@ const socialLink = (...hosts: string[]) => text(200).refine((v) => {
 const whatsappNumber = z.string().transform((v) => v.replace(/[\s-]/g, '').replace(/^(\+92|0092|92)/, '0'))
   .refine((v) => v === '' || /^03\d{9}$/.test(v), 'Enter a mobile number like 0300-1234567');
 
+/** The strip above the website's menu. `link` is a page on the website itself; `until` is its last day. */
+const announcementSchema = z.object({
+  on: z.boolean(),
+  text: text(80),
+  link: text(100).refine((v) => v === '' || /^\/(?!\/)[\w\-./?=&#%]*$/.test(v), 'Use a page on the website, like /menu'),
+  until: z.string().regex(/^(\d{4}-\d{2}-\d{2})?$/, 'Pick a date'),
+});
+
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
   instagram: socialLink('instagram.com'),
@@ -49,6 +57,7 @@ export const websiteContentSchema = z.object({
   }),
   // Optional in a save: a page that doesn't know them leaves the stored ones alone.
   social: socialSchema.optional(),
+  announcement: announcementSchema.optional(),
   whatsapp: whatsappSchema.optional(),
 });
 
@@ -59,6 +68,7 @@ export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   hero: { images: [], kicker: '', heading1: '', heading2: '', text: '', primaryLabel: '', secondaryLabel: '' },
   social: { facebook: '', instagram: '', tiktok: '', youtube: '' },
   whatsapp: {},
+  announcement: { on: false, text: '', link: '', until: '' },
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -88,6 +98,7 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       primaryLabel: pick(hs.primaryLabel, h.primaryLabel, ''),
       secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
     },
+    announcement: pick(announcementSchema, r.announcement, e.announcement),
     social: Object.fromEntries(
       Object.entries(socialSchema.shape).map(([key, schema]) => [key, pick(schema, obj(r.social)[key], '')]),
     ) as WebsiteContent['social'],

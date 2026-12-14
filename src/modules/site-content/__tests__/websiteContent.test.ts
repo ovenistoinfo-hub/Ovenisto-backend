@@ -23,10 +23,18 @@ describe('parseWebsiteContent', () => {
   });
 
   it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
-    const { social, whatsapp, ...older } = EMPTY_WEBSITE_CONTENT;
+    const { social, whatsapp, announcement: _announcement, ...older } = EMPTY_WEBSITE_CONTENT;
     expect(websiteContentSchema.safeParse(older).success).toBe(true);
     expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
     expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
+  });
+
+  it('keeps an announcement that links inside the website only', () => {
+    const a = { on: true, text: 'Eid hours', link: '/menu?category=deals', until: '2026-12-31' };
+    expect(parseWebsiteContent({ announcement: a }).announcement).toEqual(a);
+    for (const link of ['https://evil.test', '//evil.test', 'javascript:alert(1)']) {
+      expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, announcement: { ...a, link } }).success).toBe(false);
+    }
   });
 
   it('refuses a save with a non-https image or too many photos', () => {
