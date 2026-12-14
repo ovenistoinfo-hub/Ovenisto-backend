@@ -34,6 +34,11 @@ const announcementSchema = z.object({
 /** One question for the Contact page. A row with an empty question or answer is dropped on read. */
 const faqSchema = z.object({ q: text(120), a: text(500) });
 
+/** Pages with a photo header that staff can restyle. An empty field keeps what the page ships with. */
+export const BANNER_PAGES = ['menu', 'reservation', 'about', 'contact', 'events', 'kitchen'] as const;
+const bannerSchema = z.object({ image: image.nullable(), title: text(40), subtitle: text(120) });
+const emptyBanner = { image: null, title: '', subtitle: '' };
+
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
   instagram: socialLink('instagram.com'),
@@ -62,6 +67,7 @@ export const websiteContentSchema = z.object({
   social: socialSchema.optional(),
   announcement: announcementSchema.optional(),
   faqs: z.array(faqSchema).max(12, 'At most 12 questions').optional(),
+  banners: z.record(z.enum(BANNER_PAGES), bannerSchema).optional(),
   whatsapp: whatsappSchema.optional(),
 });
 
@@ -74,6 +80,7 @@ export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   whatsapp: {},
   announcement: { on: false, text: '', link: '', until: '' },
   faqs: [],
+  banners: {},
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -104,6 +111,9 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       secondaryLabel: pick(hs.secondaryLabel, h.secondaryLabel, ''),
     },
     announcement: pick(announcementSchema, r.announcement, e.announcement),
+    banners: Object.fromEntries(
+      BANNER_PAGES.map((k) => [k, pick(bannerSchema, obj(r.banners)[k], emptyBanner)]).filter(([, b]) => (b as typeof emptyBanner).image || (b as typeof emptyBanner).title || (b as typeof emptyBanner).subtitle),
+    ),
     faqs: (Array.isArray(r.faqs) ? r.faqs : [])
       .map((f) => faqSchema.safeParse(f))
       .flatMap((x) => (x.success && x.data.q && x.data.a ? [x.data] : []))

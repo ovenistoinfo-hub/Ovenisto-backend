@@ -23,7 +23,7 @@ describe('parseWebsiteContent', () => {
   });
 
   it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
-    const { social, whatsapp, announcement: _announcement, faqs: _faqs, ...older } = EMPTY_WEBSITE_CONTENT;
+    const { social, whatsapp, announcement: _announcement, faqs: _faqs, banners: _banners, ...older } = EMPTY_WEBSITE_CONTENT;
     expect(websiteContentSchema.safeParse(older).success).toBe(true);
     expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
     expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
@@ -42,6 +42,12 @@ describe('parseWebsiteContent', () => {
     expect(out.faqs).toEqual([{ q: 'Hours?', a: 'Daily' }]);
     const many = Array.from({ length: 13 }, () => ({ q: 'q', a: 'a' }));
     expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, faqs: many }).success).toBe(false);
+  });
+
+  it('keeps banners only for known pages and drops empty ones', () => {
+    const out = parseWebsiteContent({ banners: { contact: { image: 'https://a.test/c.jpg', title: ' Hello ', subtitle: '' }, menu: { image: null, title: '', subtitle: '' }, nowhere: { image: null, title: 'x', subtitle: '' } } });
+    expect(out.banners).toEqual({ contact: { image: 'https://a.test/c.jpg', title: 'Hello', subtitle: '' } });
+    expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, banners: { nowhere: { image: null, title: '', subtitle: '' } } }).success).toBe(false);
   });
 
   it('refuses a save with a non-https image or too many photos', () => {
