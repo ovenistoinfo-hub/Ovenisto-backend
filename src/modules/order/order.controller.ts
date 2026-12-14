@@ -16,6 +16,7 @@ import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitSelfOrderEventForOrder } from '../self-order/self-order.socket.js';
 import { requiresAcceptance, isAwaitingAcceptance, canApproveOrder, AWAITING_ACCEPTANCE_WHERE, isUnpaidWebsitePickup, UNPAID_WEBSITE_PICKUP_MESSAGE } from './order.acceptance.js';
 import { invalidOrderMoney } from './order.money.js';
+import { SALES_ROLES } from './order.access.js';
 import { isTrackedAdvance } from '../reservations/reservation.advance.js';
 import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../deals/deal.revalidate.js';
 import { round2 } from '../deals/deal.pricing.js';
@@ -480,6 +481,9 @@ async function resolveOrdersWhere(req: Request): Promise<any> {
     where.id = { in: matchedIds };
   }
 
+  // A rider's screens only ever need delivery orders nobody has claimed yet.
+  if (req.user?.role === 'Rider') where.AND = [...[where.AND ?? []].flat(), { type: 'DELIVERY', riderId: null }];
+
   return where;
 }
 
@@ -562,6 +566,8 @@ export const getOrders = asyncHandler(async (req: Request, res: Response) => {
       variantId: i.variantId ?? null,
       qty: i.qty,
     }));
+    // Cost and profit only for roles with the Sales page.
+    if (!SALES_ROLES.includes(req.user?.role ?? '')) return out;
     const cost = Math.round(computeCogs(cogsItems, recipes, priceById));
     const base = { ...out, cost, profit: Math.round(out.total - cost) };
     const active = o.items.filter((i) => i.status === 'active');
@@ -772,6 +778,12 @@ export const getOrder = asyncHandler(async (req: Request, res: Response) => {
   if (!order) throw ApiError.notFound('Order not found');
   const scope = resolveOutletScope(req);
   if (scope && order.outletId !== scope) throw ApiError.notFound('Order not found');
+  // A rider opens their own orders and unclaimed delivery ones, nothing else.
+  if (req.user?.role === 'Rider') {
+    const rider = await prisma.deliveryRider.findFirst({ where: { userId: req.user.id }, select: { id: true } });
+    const unclaimed = !order.riderId && order.type === 'DELIVERY';
+    if (!unclaimed && (!rider || order.riderId !== rider.id)) throw ApiError.notFound('Order not found');
+  }
   res.json(ApiResponse.success(mapOrderOut(order)));
 });
 

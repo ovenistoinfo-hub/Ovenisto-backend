@@ -25,6 +25,11 @@ export const errorHandler: ErrorRequestHandler = (
     message = err.message;
     errors = err.errors;
   }
+  // A body the JSON parser refused (bad JSON, too large) is the caller's mistake, not ours.
+  else if (typeof (err as { type?: unknown }).type === 'string' && (err as { status?: number }).status! < 500) {
+    statusCode = (err as unknown as { status: number }).status;
+    message = statusCode === 413 ? 'Request body is too large' : 'Request body could not be read';
+  }
   // Handle Prisma errors
   else if (err instanceof Prisma.PrismaClientKnownRequestError) {
     switch (err.code) {

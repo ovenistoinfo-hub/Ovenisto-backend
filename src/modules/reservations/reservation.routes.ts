@@ -5,7 +5,7 @@ import { getReservations, createReservation, updateReservation, deleteReservatio
 
 const router = Router();
 
-router.get('/', authenticate, getReservations);
+router.get('/', authenticate, authorize(['Super Admin', 'Admin', 'Manager', 'Cashier', 'Waiter', 'Floor Manager', 'Delivery Manager']), getReservations);
 router.post('/', authenticate, authorize(['Super Admin', 'Admin', 'Manager']), createReservation);
 router.put('/:id', authenticate, authorize(['Super Admin', 'Admin', 'Manager']), updateReservation);
 router.delete('/:id', authenticate, authorize(['Super Admin', 'Admin', 'Manager']), deleteReservation);

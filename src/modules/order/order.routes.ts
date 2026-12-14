@@ -11,6 +11,7 @@ import {
   acceptOrder, rejectOrder, validateCoupon,
   getKitchens, createKitchen, updateKitchen, deleteKitchen,
 } from './order.controller.js';
+import { SALES_ROLES } from './order.access.js';
 import { createCancellationRequest } from '../cancellation-requests/cancellation-request.controller.js';
 
 const adminRoles = ['Super Admin', 'Admin', 'Manager'];
@@ -22,9 +23,10 @@ const kitchenRoles = [
 
 // ── Orders router ──
 export const ordersRouter = Router();
+// Riders see only delivery orders that are theirs or unclaimed (order.controller.ts).
 ordersRouter.get('/', authenticate, getOrders);
 // Registered before /:id -- otherwise Express would match "summary" as an :id value.
-ordersRouter.get('/summary', authenticate, getOrdersSummary);
+ordersRouter.get('/summary', authenticate, authorize(SALES_ROLES), getOrdersSummary);
 ordersRouter.get('/:id', authenticate, getOrder);
 ordersRouter.post('/', authenticate, authorize(posRoles), createOrder);
 ordersRouter.post('/validate-coupon', authenticate, authorize(posRoles), validateCoupon);

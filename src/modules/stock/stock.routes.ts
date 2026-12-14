@@ -20,7 +20,7 @@ const router = Router();
 const stockRoles = ['Super Admin', 'Admin', 'Manager', 'Store Manager', 'Kitchen Manager'];
 
 // ── Stock Adjustments ──
-router.get('/adjustments', authenticate, getAdjustments);
+router.get('/adjustments', authenticate, authorize(stockRoles), getAdjustments);
 router.post('/adjustments', authenticate, authorize(stockRoles), createAdjustment);
 
 // ── Stock Takes ──
@@ -39,7 +39,7 @@ router.post('/transfers', authenticate, authorize(stockRoles), createTransfer);
 router.put('/transfers/:id', authenticate, authorize(stockRoles), updateTransferStatus);
 
 // ── Waste Records ──
-router.get('/waste', authenticate, getWasteRecords);
+router.get('/waste', authenticate, authorize(stockRoles), getWasteRecords);
 router.post('/waste', authenticate, authorize(stockRoles), createWasteRecord);
 
 // ── Dough / Short-Life Batches ──

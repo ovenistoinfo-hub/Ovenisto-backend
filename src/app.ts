@@ -3,6 +3,7 @@
  */
 
 import express, { type Application, type Request, type Response } from 'express';
+import { checkPaging } from './middleware/requestGuards.js';
 import cors from 'cors';
 import compression from 'compression';
 import morgan from 'morgan';
@@ -14,7 +15,7 @@ import routes from './routes/index.js';
 import { isLocalOrigin } from './utils/origin.js';
 
 const app: Application = express();
-app.set('trust proxy', 1); // Railway = one proxy hop; rate limiters then key on the real client IP
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 
 // Basic hardening headers for a JSON API (no helmet dependency for four headers).
@@ -107,6 +108,7 @@ app.get('/health/db', async (_req: Request, res: Response) => {
 });
 
 // API routes
+app.use('/api', checkPaging);
 app.use('/api', routes);
 
 // 404 handler
