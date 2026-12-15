@@ -28,6 +28,9 @@ import {
 } from './reports.controller.js';
 
 const reportRoles = ['Super Admin', 'Admin', 'Manager', 'Accountant'];
+// The summary tiles on Stock Adjustments and Purchases; the people who open those pages need them.
+const wasteReportRoles = [...reportRoles, 'Store Manager', 'Kitchen Manager'];
+const purchaseReportRoles = [...reportRoles, 'Store Manager'];
 
 export const reportsRouter = Router();
 
@@ -45,9 +48,9 @@ reportsRouter.get('/deals-performance', authenticate, authorize(reportRoles), ge
 reportsRouter.get('/sales-by-staff', authenticate, authorize(reportRoles), getSalesByStaff);
 reportsRouter.get('/sales-by-outlet', authenticate, authorize(reportRoles), getSalesByOutlet);
 reportsRouter.get('/cancellation-requests', authenticate, authorize(reportRoles), getCancellationRequestsReport);
-reportsRouter.get('/purchases-by-supplier', authenticate, authorize(reportRoles), getPurchasesBySupplier);
+reportsRouter.get('/purchases-by-supplier', authenticate, authorize(purchaseReportRoles), getPurchasesBySupplier);
 reportsRouter.get('/expenses-breakdown', authenticate, authorize(reportRoles), getExpensesBreakdown);
-reportsRouter.get('/waste-breakdown', authenticate, authorize(reportRoles), getWasteBreakdown);
+reportsRouter.get('/waste-breakdown', authenticate, authorize(wasteReportRoles), getWasteBreakdown);
 reportsRouter.get('/attendance', authenticate, authorize(reportRoles), getAttendanceAnalytics);
 reportsRouter.get('/reservations', authenticate, authorize(reportRoles), getReservationAnalytics);
 reportsRouter.get('/delivery', authenticate, authorize(reportRoles), getDeliveryPerformance);
