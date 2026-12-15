@@ -12,8 +12,7 @@ in this file.
 ## Architecture
 
 Express 5 + TypeScript (ESM) + Prisma over PostgreSQL (**Railway Postgres** since ~2026-09-22; was Neon), with Socket.IO for push. On the owner's machine the local `.env` `DATABASE_URL` (`altaria.proxy.rlwy.net:32268`) is the **staging** database, not production (verified 2026-10-02 and 2026-10-13: rows written through it show on the staging API, and production has no outlets). It is still shared: no `db:push`, scripts or test rows without the owner's OK, and test rows are named ZZTEST and deleted afterwards.
-`src/index.ts` boots the HTTP server, wires Socket.IO, and starts a 60-second
-`autoProcessExpiredBatches` interval; `src/app.ts` is the Express app alone (CORS,
+`src/index.ts` boots the HTTP server and wires Socket.IO (no timers, see below); `src/app.ts` is the Express app alone (CORS,
 compression, morgan, 10mb JSON limit, `/health`, `/health/db`, `/api`, error handler).
 
 **Every request takes the same path**, and each layer is a separate file per module:
@@ -66,7 +65,7 @@ its own Socket.IO namespace.
 
 ### Data layer
 
-One Prisma schema, `prisma/schema.prisma`, with `directUrl` for migrations. The generated
+One Prisma schema, `prisma/schema.prisma`, with only `url` (no `directUrl`). The generated
 client is imported through `src/config/database.ts`. There are no SQL migrations in the
 normal flow — see `db:push` under Commands.
 
@@ -75,9 +74,7 @@ normal flow — see `db:push` under Commands.
 `src/config/env.ts` Zod-validates and **exits the process on failure**, at import time:
 `DATABASE_URL` (url), `JWT_SECRET` (min 32 chars), plus defaulted `PORT` (3001),
 `NODE_ENV`, `JWT_EXPIRES_IN` (7d), `CORS_ORIGIN` (comma-separated list) and optional
-`CLOUDINARY_*`. `DIRECT_URL` is **not** in that schema — it is read by
-`prisma/schema.prisma`'s `directUrl` and only matters to Prisma commands that reach the
-database.
+`CLOUDINARY_*`. `DIRECT_URL` is no longer used (Neon-era leftover).
 
 ### Deployment
 
@@ -96,14 +93,9 @@ localhost, which is how frontend preview deploys connect.
 - Lint: `npm run lint` — currently BROKEN: `eslint` isn't in devDependencies (verified 2026-09-29)
 - Test all: `npm test` (`vitest run`); a single file: `npx vitest run src/modules/<module>/__tests__/<name>.test.ts`
 - Regenerate the Prisma client after a schema change, no DB connection needed: `npm run db:generate`
-- Push a schema change to the DB (= production Railway Postgres): `npm run db:push` (the retry loop was written for Neon cold-starts); a
+- Push a schema change to the DB (the DB in `.env`; on the owner's machine that is **staging**, so get the owner's OK first): `npm run db:push` (the retry loop was written for Neon cold-starts); a
   change that needs it (e.g. a new unique constraint) requires `npx prisma db push --accept-data-loss` directly
-- **Only `npm test` needs environment variables** — `DATABASE_URL` and `JWT_SECRET` (min 32
-  chars), any syntactically valid values. Vitest imports modules that import
-  `src/config/env.ts`, which validates and `process.exit`s at import time, so the run dies
-  before a single test executes. `typecheck` and `db:generate` need nothing, and neither
-  needs `DIRECT_URL`. For a throwaway run:
-  `DATABASE_URL=postgresql://u:p@localhost:5432/db JWT_SECRET=$(printf '0%.0s' {1..32}) npm test`
+- No environment variables are needed for `npm test`: `vitest.config.ts` supplies a dummy `DATABASE_URL` and `JWT_SECRET`.
 
 ## Git conventions
 
@@ -200,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 19 `*.test.ts` files (growing)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 39 `*.test.ts` files (621 tests, 2026-12-12)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -887,6 +879,26 @@ From the owner's mockup PDFs; staff control all of it from the staff app (no web
 ## Menu item sizes keep their ids (2026-11-01)
 `updateMenuItem` (`menu.controller.ts`) syncs `variants` **in place** (match by `id` if sent, else by name; create the new, delete only the removed). It used to delete all sizes and re-create them, so every edit gave each size a new id. Things that point at a size by id then went stale: `DealOptionItem`/`DealBogoItem.variantId` (no FK, so they dangle silently), `FoodRecipe.variantId` (FK cascade: the recipe rows were deleted) and order lines. Symptom: a deal picker listing the same dish twice with no size. A **rename** still gives a new id. Deals saved before this fix (staging "Family Deal") may hold dead size ids: re-save them in the Deals form.
 
+## CRM and loyalty points (built 2026-12-10/11, on `develop`, not yet on production)
+- **Backend:** `modules/crm` (`/api/crm`: overview, a customer's notes, follow-ups, tags/consent, bookings; Super Admin / Admin / Manager) and
+  `modules/loyalty` (`/api/loyalty`: branch settings, a customer's points). Website: `GET /website/my/rewards`, `redeemPoints` on quote and order.
+- **Data:** `Settings.crmConfig`, `CustomerNote`, `CustomerFollowUp`, `Customer.tags/marketingConsent`, `LoyaltySettings/Member/Transaction`,
+  `Order.loyaltyPointsRedeemed`, `Deal.tiers`.
+- **Staff app:** `/crm` (permission `crm`: Admin, Manager), Settings → CRM, group + tier on Customers, points at POS and Waiter Panel,
+  "Who can use it" on the deal form. **Website:** `/rewards` and points at checkout.
+- **Customer groups** (New, VIP, Regular, At risk, Lost) are computed at read time from completed orders (`crm.helpers.ts`), never stored.
+  Rules are per branch. Check order: Lost, At risk, New, VIP, Regular.
+- **Points are off until a branch Admin switches them on.** Earned on a COMPLETED order (delivery fee excluded), one earn and one redeem per
+  order. Spent in whole hundreds, never beside a line deal, taken before the order saves, returned on decline, payment expiry or full cancel.
+  An order paid with points cannot have its items edited.
+- **Tier = points earned in the last 12 months.** Don't display the stored `LoyaltyMember.tier`.
+- **Website loyalty matches only a Firebase SMS-verified phone**, never a typed one, so nobody can use another customer's points.
+- **Customer "Due" was removed from the UI** (no credit sales) and the Dashboard's Customer Analytics section moved into `/crm`.
+- **Deploy:** `loyalty_transactions` gained a unique constraint, so production's first `db push` needs `PRISMA_ACCEPT_DATA_LOSS=true` once.
+- Not built: WhatsApp campaigns (Phase 4). The older `Loyalty.tsx` page is still hidden and is not this feature.
+
+---
+
 ## MCP Tools: code-review-graph
 
 **IMPORTANT: This project has a knowledge graph. ALWAYS use the
@@ -996,3 +1008,14 @@ Server-side input rules added after a full staging sweep; keep them when touchin
 - **Status views** (`/orders/:id/status`, `/my/orders`) return `gift: {recipientName, message} | null` (never the recipient's phone).
 - **Coming soon photo:** `/site-content/coming-soon` create/update accept `image` (https URL from `/api/upload/image`); the public
   `GET /website/coming-soon` returns it. 571 tests (35 files).
+- **Gift orders are online-payment only (2026-11-05, owner; commit `e3dbe1e`).** `createWebsiteOrder` throws 400 "Gift orders are paid online"
+  when `gift` is sent without `paymentChoice: 'online'`. Safepay must be on for the branch, or a gift can't be placed. No scheduled delivery.
+
+## Website content staff can edit (2026-12-14/15, develop; no schema change)
+Staff app: Settings → Website → "Website content" (Admin edits; Super Admin too). Stored as one JSON row, `SiteContent` id `website`; backend `site-content/websiteContent.ts` (zod schema + `parseWebsiteContent`, which keeps good fields and drops bad ones), staff `GET|PUT /api/site-content/website`, public `GET /api/website/content`. A save replaces a whole top-level key, so the staff editor always sends the full object.
+- Fields: logo/hero/social/WhatsApp (earlier), `announcement` (strip above the navbar, 80 letters, optional `/page` link, last day), `faqs` (Contact page, max 12; a row missing question or answer is dropped), `banners` (photo + heading + line for menu, reservation, about, contact, events, kitchen; `PageHero page="…"`), `home` (section order, hidden, per-section heading/line, 3 Events photos), `legal` (Privacy/Terms sections as plain text).
+- **Empty always means "keep what the site ships with"**; an older backend that lacks a key just hides the feature.
+- Website: `hooks/useSiteContent.ts` is the one reader; `lib/announcement.ts`, `lib/banner.ts`, `lib/homeSections.ts` and `hooks/useHomeText.ts` are the pure helpers. Home renders its sections from a map in `pages/Index.tsx` in staff's order; a section with nothing to show (no deals, no dishes) stays out either way.
+- Links must start with `/` (no scheme, no `//`); photos must be https; Privacy/Terms text is rendered as plain text, never HTML.
+- Not editable: the Events occasion list (tied to backend `EVENT_TYPES`, the inquiry form's validation).
+- **Railway: the website service needs a manual Approve on every deploy** (Hobby plan, one workspace member, commits come from `MAwais08`). Backend and staff app deploy by themselves. Push backend first, then the frontends.
