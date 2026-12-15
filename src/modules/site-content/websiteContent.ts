@@ -51,6 +51,14 @@ const homeSchema = z.object({
 });
 const emptyHome = { order: [], hidden: [], titles: {}, eventPhotos: [] };
 
+/** Privacy and Terms text staff write. Plain text only; no sections = the website shows its built-in draft. */
+const legalDocSchema = z.object({
+  updated: text(40),
+  intro: text(500),
+  sections: z.array(z.object({ title: text(80), body: text(3000) })).max(15, 'At most 15 sections'),
+});
+const emptyLegalDoc = { updated: '', intro: '', sections: [] };
+
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
   instagram: socialLink('instagram.com'),
@@ -81,6 +89,7 @@ export const websiteContentSchema = z.object({
   faqs: z.array(faqSchema).max(12, 'At most 12 questions').optional(),
   banners: z.record(z.enum(BANNER_PAGES), bannerSchema).optional(),
   home: homeSchema.optional(),
+  legal: z.object({ privacy: legalDocSchema, terms: legalDocSchema }).optional(),
   whatsapp: whatsappSchema.optional(),
 });
 
@@ -95,6 +104,7 @@ export const EMPTY_WEBSITE_CONTENT: WebsiteContent = {
   faqs: [],
   banners: {},
   home: emptyHome,
+  legal: { privacy: emptyLegalDoc, terms: emptyLegalDoc },
 };
 
 /** Stored JSON to content, field by field: one bad value doesn't throw the rest away. */
@@ -134,6 +144,18 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       );
       const eventPhotos = Array.isArray(h.eventPhotos) ? h.eventPhotos.slice(0, 3).map((u) => (image.safeParse(u).success ? (u as string) : '')) : [];
       return { order: list(h.order), hidden: list(h.hidden), titles, eventPhotos };
+    })(),
+    legal: (() => {
+      const l = obj(r.legal);
+      const doc = (v: unknown) => {
+        const d = obj(v);
+        const secs = (Array.isArray(d.sections) ? d.sections : []).flatMap((x) => {
+          const ok = legalDocSchema.shape.sections.element.safeParse(x);
+          return ok.success && ok.data.title && ok.data.body ? [ok.data] : [];
+        });
+        return { updated: pick(legalDocSchema.shape.updated, d.updated, ''), intro: pick(legalDocSchema.shape.intro, d.intro, ''), sections: secs.slice(0, 15) };
+      };
+      return { privacy: doc(l.privacy), terms: doc(l.terms) };
     })(),
     banners: Object.fromEntries(
       BANNER_PAGES.map((k) => [k, pick(bannerSchema, obj(r.banners)[k], emptyBanner)]).filter(([, b]) => (b as typeof emptyBanner).image || (b as typeof emptyBanner).title || (b as typeof emptyBanner).subtitle),

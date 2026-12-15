@@ -23,7 +23,7 @@ describe('parseWebsiteContent', () => {
   });
 
   it('accepts a save without social or whatsapp, and refuses a wrong link', () => {
-    const { social, whatsapp, announcement: _announcement, faqs: _faqs, banners: _banners, home: _home, ...older } = EMPTY_WEBSITE_CONTENT;
+    const { social, whatsapp, announcement: _announcement, faqs: _faqs, banners: _banners, home: _home, legal: _legal, ...older } = EMPTY_WEBSITE_CONTENT;
     expect(websiteContentSchema.safeParse(older).success).toBe(true);
     expect(websiteContentSchema.safeParse({ ...older, social: { ...social, tiktok: 'javascript:alert(1)' } }).success).toBe(false);
     expect(websiteContentSchema.safeParse({ ...older, whatsapp: { ...whatsapp, '11111111-1111-1111-1111-111111111111': '021-1234567' } }).success).toBe(false);
@@ -55,6 +55,14 @@ describe('parseWebsiteContent', () => {
     expect(out.home).toEqual({ order: ['visit', 'deals'], hidden: ['soon'], titles: { deals: { title: 'Big deals', subtitle: '' } }, eventPhotos: [] });
     expect(parseWebsiteContent({ home: { eventPhotos: ['https://a.test/1.jpg', 'http://a.test/2.jpg', 'https://a.test/3.jpg', 'https://a.test/4.jpg', 'https://a.test/5.jpg'] } }).home.eventPhotos).toEqual(['https://a.test/1.jpg', '', 'https://a.test/3.jpg']);
     expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, home: { order: ['nope'], hidden: [], titles: {} } }).success).toBe(false);
+  });
+
+  it('keeps only complete legal sections', () => {
+    const out = parseWebsiteContent({ legal: { privacy: { updated: ' 1 Jan ', intro: 'Hi', sections: [{ title: 'A', body: 'text' }, { title: 'No body', body: '' }, { title: '', body: 'x' }, 5] }, terms: 3 } });
+    expect(out.legal.privacy).toEqual({ updated: '1 Jan', intro: 'Hi', sections: [{ title: 'A', body: 'text' }] });
+    expect(out.legal.terms).toEqual({ updated: '', intro: '', sections: [] });
+    const many = Array.from({ length: 16 }, () => ({ title: 't', body: 'b' }));
+    expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, legal: { privacy: { updated: '', intro: '', sections: many }, terms: EMPTY_WEBSITE_CONTENT.legal.terms } }).success).toBe(false);
   });
 
   it('refuses a save with a non-https image or too many photos', () => {
