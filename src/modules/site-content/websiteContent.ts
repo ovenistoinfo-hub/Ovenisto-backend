@@ -45,8 +45,11 @@ const homeSchema = z.object({
   order: z.array(z.enum(HOME_SECTIONS)).max(HOME_SECTIONS.length),
   hidden: z.array(z.enum(HOME_SECTIONS)).max(HOME_SECTIONS.length),
   titles: z.record(z.enum(HOME_SECTIONS), z.object({ title: text(60), subtitle: text(160) })),
+  // The three photos of the Events band; an empty slot keeps the built-in one. Optional so an older save still passes.
+  // "" = that slot keeps the built-in photo, so the others don't shift.
+  eventPhotos: z.array(image.or(z.literal(''))).max(3).optional(),
 });
-const emptyHome = { order: [], hidden: [], titles: {} };
+const emptyHome = { order: [], hidden: [], titles: {}, eventPhotos: [] };
 
 const socialSchema = z.object({
   facebook: socialLink('facebook.com', 'fb.com'),
@@ -129,7 +132,8 @@ export function parseWebsiteContent(raw: unknown): WebsiteContent {
       const titles = Object.fromEntries(
         HOME_SECTIONS.map((k) => [k, pick(homeSchema.shape.titles.valueSchema, obj(h.titles)[k], { title: '', subtitle: '' })]).filter(([, t]) => (t as { title: string }).title || (t as { subtitle: string }).subtitle),
       );
-      return { order: list(h.order), hidden: list(h.hidden), titles };
+      const eventPhotos = Array.isArray(h.eventPhotos) ? h.eventPhotos.slice(0, 3).map((u) => (image.safeParse(u).success ? (u as string) : '')) : [];
+      return { order: list(h.order), hidden: list(h.hidden), titles, eventPhotos };
     })(),
     banners: Object.fromEntries(
       BANNER_PAGES.map((k) => [k, pick(bannerSchema, obj(r.banners)[k], emptyBanner)]).filter(([, b]) => (b as typeof emptyBanner).image || (b as typeof emptyBanner).title || (b as typeof emptyBanner).subtitle),

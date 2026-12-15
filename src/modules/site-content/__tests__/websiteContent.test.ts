@@ -52,7 +52,8 @@ describe('parseWebsiteContent', () => {
 
   it('keeps home sections that exist, once each, and only worded titles', () => {
     const out = parseWebsiteContent({ home: { order: ['visit', 'visit', 'nope', 'deals'], hidden: ['soon', 'x'], titles: { deals: { title: ' Big deals ', subtitle: '' }, menu: { title: '', subtitle: '' } } } });
-    expect(out.home).toEqual({ order: ['visit', 'deals'], hidden: ['soon'], titles: { deals: { title: 'Big deals', subtitle: '' } } });
+    expect(out.home).toEqual({ order: ['visit', 'deals'], hidden: ['soon'], titles: { deals: { title: 'Big deals', subtitle: '' } }, eventPhotos: [] });
+    expect(parseWebsiteContent({ home: { eventPhotos: ['https://a.test/1.jpg', 'http://a.test/2.jpg', 'https://a.test/3.jpg', 'https://a.test/4.jpg', 'https://a.test/5.jpg'] } }).home.eventPhotos).toEqual(['https://a.test/1.jpg', '', 'https://a.test/3.jpg']);
     expect(websiteContentSchema.safeParse({ ...EMPTY_WEBSITE_CONTENT, home: { order: ['nope'], hidden: [], titles: {} } }).success).toBe(false);
   });
 
