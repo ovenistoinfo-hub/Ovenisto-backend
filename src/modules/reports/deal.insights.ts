@@ -33,6 +33,9 @@ export function dealInsights(orders: InsightOrder[]) {
   return {
     totalOrders: sorted.length,
     dealOrders,
+    /** Sum of order totals: orders that used the deal, and every completed order. */
+    dealSales: Math.round(dealSales),
+    totalSales: Math.round(dealSales + otherSales),
     sharePct: sorted.length ? Math.round((dealOrders / sorted.length) * 1000) / 10 : 0,
     dealAverage,
     otherAverage,

@@ -12,7 +12,7 @@ describe('dealInsights', () => {
       order(3, 2500, true, '0300-2222222'),
       order(4, 2000, true),
     ]);
-    expect(r).toMatchObject({ totalOrders: 4, dealOrders: 3, sharePct: 75, dealAverage: 2000, otherAverage: 1000, upliftPct: 100, newCustomers: 1, returning: 1, walkIns: 1 });
+    expect(r).toMatchObject({ totalOrders: 4, dealOrders: 3, sharePct: 75, dealAverage: 2000, dealSales: 6000, totalSales: 7000, otherAverage: 1000, upliftPct: 100, newCustomers: 1, returning: 1, walkIns: 1 });
   });
 
   it('has nothing to compare when there are no orders', () => {
