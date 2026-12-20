@@ -219,6 +219,8 @@ export interface DealForPricing extends ChannelPriced, ChannelDiscounted, Channe
   /** Flat Rs. off the order. Null = use discountPercent instead. */
   flatDiscount?: number | null;
   code?: string | null;
+  /** Most a percentage may take off (one redemption). Null = no cap. */
+  maxDiscount?: number | null;
 }
 
 export interface DealValidity {
@@ -498,6 +500,8 @@ export function computeOrderDiscount(
   deal: DealForPricing,
   orderType: string | undefined,
   subtotal: number,
+  /** What the discount is worked out on: the subtotal less any excluded dishes. */
+  base: number = subtotal,
 ): OrderDiscountOutcome {
   const minSpend = deal.minSpend ?? 0;
   if (subtotal < minSpend) {
@@ -505,8 +509,12 @@ export function computeOrderDiscount(
   }
   const amount = deal.flatDiscount != null
     ? deal.flatDiscount
-    : subtotal * (resolveChannelPercent(deal, orderType, deal.discountPercent ?? 0) / 100);
-  return { valid: true, amount: round2(Math.min(Math.max(0, amount), subtotal)) };
+    : base * (resolveChannelPercent(deal, orderType, deal.discountPercent ?? 0) / 100);
+  return { valid: true, amount: round2(capDiscount(deal, Math.min(Math.max(0, amount), base))) };
+}
+
+export function capDiscount(deal: DealForPricing, amount: number): number {
+  return deal.maxDiscount ? Math.min(amount, deal.maxDiscount) : amount;
 }
 
 export function isItemEligibleForDiscount(deal: DealForPricing, item: CategorizedItem): boolean {
@@ -560,6 +568,7 @@ export function mapDealOut(deal: any): any {
     discountPercent: deal.discountPercent != null ? Number(deal.discountPercent) : null,
     minSpend: deal.minSpend != null ? Number(deal.minSpend) : null,
     flatDiscount: deal.flatDiscount != null ? Number(deal.flatDiscount) : null,
+    maxDiscount: deal.maxDiscount != null ? Number(deal.maxDiscount) : null,
     components: Array.isArray(deal.components)
       ? deal.components.map((c: any) => ({ ...c }))
       : undefined,
@@ -590,7 +599,10 @@ export function mapDealOutPublic(deal: any, orderType: string = 'Dine In'): any 
   const {
     dineInPrice, takeAwayPrice, deliveryPrice, foodpandaPrice,
     dineInPercent, takeAwayPercent, deliveryPercent, foodpandaPercent,
-    outletIds, status, code, minSpend, flatDiscount, ...rest
+    outletIds, status, code, minSpend, flatDiscount,
+    // Limits and targeting stay private; the order itself enforces them.
+    maxUses, maxUsesPerCustomer, usePeriod, customerGroups, priority, excludedCategories, excludedItems, availableWebsite, maxDiscount,
+    ...rest
   } = mapped;
 
   const priceField = orderType ? ORDER_TYPE_TO_FIELD[orderType] : undefined;
@@ -601,6 +613,10 @@ export function mapDealOutPublic(deal: any, orderType: string = 'Dine In'): any 
 
   return {
     ...rest,
+    // Needed to price the cart: a minimum to show, a cap, and "Rs. off each" on a percentage-format deal.
+    minOrder: minSpend ?? null,
+    maxDiscount: maxDiscount ?? null,
+    itemDiscount: mapped.type === 'percentage' ? (flatDiscount ?? null) : null,
     price: channelPrice ?? mapped.price,
     // The channel's percent override is folded into the single customer-facing percentage only for a PERCENTAGE deal — on a BUY_X_GET_Y row the same column means how much of the free item the deal covers.
     discountPercent:

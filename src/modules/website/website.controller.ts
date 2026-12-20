@@ -11,6 +11,7 @@ import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLo
 import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption, takePoints } from '../loyalty/loyalty.service.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
+import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
 import { emitOrderEvent } from '../../socket.js';
 import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitReservationEvent } from '../../socket.js';
@@ -135,6 +136,7 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
     where: {
       status: { not: 'archived' },
       isActive: true,
+      availableWebsite: true,
       AND: [{ OR: [{ tiers: { isEmpty: true } }, ...(memberTier ? [{ tiers: { has: memberTier } }] : [])] }],
       // Legacy ORDER_DISCOUNT rows still exist in production
       type: { notIn: ['PROMO_CODE', 'MIN_SPEND', 'ORDER_DISCOUNT'] },
@@ -151,7 +153,7 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
         include: { options: { orderBy: { displayOrder: 'asc' as const } } },
       },
     },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
   });
 
   const liveDeals = deals.filter(
@@ -166,7 +168,7 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
   const { outletId, orderType, items, dealCode, customerPhone, redeemPoints } = req.body;
   
   const quote = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, preview: true,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
@@ -265,7 +267,7 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
 
   let order;
   try {
-  order = await prisma.order.create({
+  order = await createOrderWithinDealLimits(prisma, {
     data: {
       orderNumber,
       outletId: priced.outlet.id,
@@ -550,7 +552,7 @@ export const quoteWebsiteReservation = asyncHandler(async (req: Request, res: Re
   const servedAt = time ? { minute: toMinutes(time), hint: RESERVATION_MEAL_HINT } : undefined;
   // With the date too, a dish that must be booked hours ahead is checked against the booking.
   const advance = time && date ? { bookingMs: pktSlotToMs(date, time), hint: RESERVATION_MEAL_HINT } : undefined;
-  const priced = await priceWebsiteCart(prisma, { outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT, servedAt, advance, verifiedPhone: res.locals.customerPhone ?? null });
+  const priced = await priceWebsiteCart(prisma, { outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT, preview: true, servedAt, advance, verifiedPhone: res.locals.customerPhone ?? null });
   res.json(ApiResponse.success({
     acceptingReservations,
     lines: priced.lines,
@@ -630,7 +632,7 @@ export const createWebsiteReservation = asyncHandler(async (req: Request, res: R
   // Price the pre-order before anything is written, so a bad item or deal rejects the whole booking.
   const priced = items.length > 0
     ? await priceWebsiteCart(prisma, {
-        outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT,
+        outletId: outlet.id, orderType, items, checkStock: date === pktDateStr(), stockHint: BOOKING_STOCK_HINT, preview: true,
         servedAt: { minute: toMinutes(time), hint: RESERVATION_MEAL_HINT },
         advance: { bookingMs: pktSlotToMs(date, time), hint: RESERVATION_MEAL_HINT },
         verifiedPhone: res.locals.customerPhone ?? null,

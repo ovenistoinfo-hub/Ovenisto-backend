@@ -9,11 +9,12 @@
 import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { dealUseBlock, type UseCheck } from './deal.limits.js';
 import {
   isDealCurrentlyValid,
   isDealAvailableForChannel,
   resolveChannelPrice,
-  resolveChannelPercent,
+  resolveChannelPercent, capDiscount,
   round2,
   allocateDealDiscount,
   validateDealSelection,
@@ -98,6 +99,7 @@ export function toDealForPricing(deal: any): DealForPricing {
     getVariantId: deal.getVariantId ?? null,
     getQty: deal.getQty ?? null,
     minSpend: deal.minSpend != null ? Number(deal.minSpend) : null,
+    maxDiscount: deal.maxDiscount != null ? Number(deal.maxDiscount) : null,
     flatDiscount: deal.flatDiscount != null ? Number(deal.flatDiscount) : null,
     code: deal.code ?? null,
   };
@@ -169,12 +171,16 @@ export function withDealItemKeys(items: any[]): any[] {
   });
 }
 
+/** Who is buying, and where the request came from. `website` = an order or booking from the public site. */
+export type DealContext = Pick<UseCheck, 'buyer' | 'outletId' | 'excludeOrderId' | 'preview'> & { website?: boolean };
+
 export async function revalidateDealLines(
   tx: Prisma.TransactionClient | typeof prisma,
   orderType: string | undefined,
   items: IncomingOrderItem[],
   /** The order customer's loyalty tier name, null for a walk-in. Only tier-restricted deals read it. */
   customerTier?: string | null,
+  ctx: DealContext = {},
 ): Promise<IncomingOrderItem[]> {
   const dealLines = items.filter((i) => i.dealId && i.dealLineId);
   if (dealLines.length === 0) return items;
@@ -212,6 +218,8 @@ export async function revalidateDealLines(
       throw ApiError.badRequest(`"${deal.name}" is not available for ${orderType ?? 'this'} orders`);
     }
 
+    if (ctx.website && deal.availableWebsite === false) throw ApiError.badRequest(`"${deal.name}" is not available on the website`);
+
     if (dealForPricing.type === 'PERCENTAGE') {
       revalidated.push(...revalidatePercentageLine(deal, dealForPricing, lineItems, lineId, menuItemById, orderType));
     } else if (dealForPricing.type === 'BUY_X_GET_Y') {
@@ -221,7 +229,19 @@ export async function revalidateDealLines(
     }
   }
 
-  return [...passThrough, ...revalidated];
+  const result = [...passThrough, ...revalidated];
+
+  // Rules judged on the whole order: how often each deal is redeemed here, and its minimum order.
+  const gross = result.reduce((sum, i: any) => sum + Number(i.price ?? 0) * Number(i.qty), 0);
+  for (const deal of deals as any[]) {
+    const adding = new Set(dealLines.filter((i) => i.dealId === deal.id).map((i) => i.dealLineId)).size;
+    if (deal.minSpend != null && gross < Number(deal.minSpend)) {
+      throw ApiError.badRequest(`"${deal.name}" needs an order of at least Rs. ${Number(deal.minSpend)}`);
+    }
+    const blocked = await dealUseBlock(tx, deal, { ...ctx, adding });
+    if (blocked) throw ApiError.badRequest(`"${deal.name}": ${blocked}`);
+  }
+  return result;
 }
 
 function revalidateComboLine(
@@ -291,7 +311,10 @@ function revalidatePercentageLine(
   const unitPrice = resolveLinePrice(menuItem, item.variantId, orderType);
   // A channel may discount harder (or not at all) than the deal's base rate.
   const percent = resolveChannelPercent(dealForPricing, orderType, dealForPricing.discountPercent ?? 0);
-  const discount = Math.min(unitPrice * qty, unitPrice * qty * (percent / 100));
+  // Either "Rs. X off each" or a percentage; the cap covers the whole line.
+  const flat = dealForPricing.flatDiscount;
+  const raw = flat != null ? Math.min(flat, unitPrice) * qty : Math.min(unitPrice * qty, unitPrice * qty * (percent / 100));
+  const discount = capDiscount(dealForPricing, raw);
 
   const variant = item.variantId ? menuItem.variants.find((v: any) => v.id === item.variantId) : undefined;
   return [{
@@ -468,6 +491,20 @@ function revalidateBogoSide(
   return out;
 }
 
+/** The subtotal a deal's discount is worked out on: everything except the dishes it excludes. */
+async function discountBase(tx: any, deal: any, subtotal: number, lines?: { menuItemId?: string | null; amount: number }[]): Promise<number> {
+  const items: string[] = deal.excludedItems ?? [];
+  const categories: string[] = deal.excludedCategories ?? [];
+  if (!lines?.length || (items.length === 0 && categories.length === 0)) return subtotal;
+  const ids = lines.map((l) => l.menuItemId).filter(Boolean) as string[];
+  const inCategory: { id: string }[] = categories.length
+    ? await tx.foodMenuItem.findMany({ where: { id: { in: ids }, categoryId: { in: categories } }, select: { id: true } })
+    : [];
+  const excluded = new Set([...items, ...inCategory.map((i) => i.id)]);
+  const off = lines.reduce((sum, l) => (l.menuItemId && excluded.has(l.menuItemId) ? sum + l.amount : sum), 0);
+  return Math.max(0, subtotal - off);
+}
+
 export interface OrderDiscountApplied {
   dealId: string;
   dealName: string;
@@ -489,7 +526,11 @@ export interface OrderDiscountApplied {
  *  the customer why, not silently no-op. */
 export async function resolveOrderDiscount(
   tx: Prisma.TransactionClient | typeof prisma,
-  params: { enteredCode?: string | null; outletId?: string | null; orderType: string | undefined; subtotal: number; customerTier?: string | null },
+  params: {
+    enteredCode?: string | null; outletId?: string | null; orderType: string | undefined; subtotal: number; customerTier?: string | null;
+    /** The order's dishes and what each costs, for deals that exclude some of them. */
+    lines?: { menuItemId?: string | null; amount: number }[];
+  } & DealContext,
 ): Promise<OrderDiscountApplied | null> {
   const enteredCode = params.enteredCode?.trim();
 
@@ -499,6 +540,7 @@ export async function resolveOrderDiscount(
       where: { type: { in: ['PROMO_CODE', 'ORDER_DISCOUNT'] }, code: enteredCode.toUpperCase() },
     });
     if (!deal) throw ApiError.badRequest('Invalid or expired coupon code');
+    if (params.website && deal.availableWebsite === false) throw ApiError.badRequest('This coupon is not available on the website');
 
     const dealForPricing = toDealForPricing(deal);
     const validity = isDealCurrentlyValid(dealForPricing);
@@ -512,8 +554,11 @@ export async function resolveOrderDiscount(
       throw ApiError.badRequest(`This coupon is not available for ${params.orderType ?? 'this'} orders`);
     }
 
-    const outcome = computeOrderDiscount(dealForPricing, params.orderType, params.subtotal);
+    const base = await discountBase(tx, deal, params.subtotal, params.lines);
+    const outcome = computeOrderDiscount(dealForPricing, params.orderType, params.subtotal, base);
     if (!outcome.valid) throw ApiError.badRequest(outcome.reason ?? 'This coupon cannot be applied to this order');
+    const blocked = await dealUseBlock(tx, deal, params);
+    if (blocked) throw ApiError.badRequest(blocked);
 
     return { dealId: deal.id, dealName: deal.name, code: deal.code, amount: outcome.amount as number };
   }
@@ -528,18 +573,25 @@ export async function resolveOrderDiscount(
     },
   });
 
-  let best: OrderDiscountApplied | null = null;
+  let best: (OrderDiscountApplied & { priority: number }) | null = null;
   for (const deal of candidates) {
     if (params.outletId && deal.outletIds.length > 0 && !deal.outletIds.includes(params.outletId)) continue;
     const dealForPricing = toDealForPricing(deal);
     if (!isDealCurrentlyValid(dealForPricing).valid) continue;
     if (dealTierBlock(deal.tiers, params.customerTier)) continue;
     if (!isDealAvailableForChannel(dealForPricing, params.orderType)) continue;
-    const outcome = computeOrderDiscount(dealForPricing, params.orderType, params.subtotal);
-    if (!outcome.valid) continue;
-    if (!best || (outcome.amount as number) > best.amount) {
-      best = { dealId: deal.id, dealName: deal.name, code: null, amount: outcome.amount as number };
-    }
+    if (params.website && deal.availableWebsite === false) continue;
+    const base = await discountBase(tx, deal, params.subtotal, params.lines);
+    const outcome = computeOrderDiscount(dealForPricing, params.orderType, params.subtotal, base);
+    const amount = outcome.amount as number;
+    if (!outcome.valid || amount <= 0) continue;
+    // Priority first (1 = highest), then the bigger saving.
+    const priority = deal.priority ?? 5;
+    if (best && (priority > best.priority || (priority === best.priority && amount <= best.amount))) continue;
+    if (await dealUseBlock(tx, deal, params)) continue;
+    best = { dealId: deal.id, dealName: deal.name, code: null, amount, priority };
   }
-  return best;
+  if (!best) return null;
+  const { priority: _priority, ...applied } = best;
+  return applied;
 }

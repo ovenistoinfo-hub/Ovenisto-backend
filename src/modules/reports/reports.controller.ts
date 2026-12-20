@@ -6,6 +6,7 @@ import type { Request, Response } from 'express';
 import { prisma } from '../../config/database.js';
 import { getConfiguredPaymentMethods } from '../settings/settings.service.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import { dealInsights } from './deal.insights.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import {
@@ -1293,6 +1294,21 @@ export const getNetProfit = asyncHandler(async (req: Request, res: Response) => 
  * plain strings, never a formal FK — a since-deleted deal still reports correctly by its stored
  * name, just falls back to a generic type label since its live type can no longer be read.
  */
+/** GET /api/reports/deal-insights?dealId=&from=&to= — one deal's orders against every other order. */
+export const getDealInsights = asyncHandler(async (req: Request, res: Response) => {
+  const dealId = String(req.query.dealId ?? '');
+  if (!dealId) throw ApiError.badRequest('dealId is required');
+  const { gte, lte, outletId } = getParams(req);
+  const orders = await prisma.order.findMany({
+    where: { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true },
+    select: { total: true, customerId: true, phone: true, createdAt: true, appliedDealId: true, items: { where: { dealId }, select: { id: true }, take: 1 } },
+  });
+  res.json(ApiResponse.success(dealInsights(orders.map((o) => ({
+    total: Number(o.total), customerId: o.customerId, phone: o.phone, createdAt: o.createdAt,
+    usedDeal: o.appliedDealId === dealId || o.items.length > 0,
+  })))));
+});
+
 export const getDealsPerformance = asyncHandler(async (req: Request, res: Response) => {
   const { gte, lte, outletId } = getParams(req);
   const completedWhere = { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true };

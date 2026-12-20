@@ -104,6 +104,16 @@ export const dealSchema = z
     getVariantId: z.string().uuid().optional().nullable(),
     getQty: z.coerce.number().int().min(1).max(50).optional().nullable(),
     // promo_code / min_spend
+    // Usage limits and eligibility; empty = no limit.
+    maxUses: z.coerce.number().int().min(1).optional().nullable(),
+    maxUsesPerCustomer: z.coerce.number().int().min(1).optional().nullable(),
+    usePeriod: z.enum(['day', 'month']).optional().nullable(),
+    maxDiscount: z.coerce.number().positive('The discount cap must be greater than 0').optional().nullable(),
+    customerGroups: z.array(z.enum(['new', 'regular', 'vip', 'atRisk', 'lost'])).max(5).optional().default([]),
+    availableWebsite: z.boolean().optional().default(true),
+    priority: z.coerce.number().int().min(1).max(20).optional().default(5),
+    excludedCategories: z.array(z.string().uuid()).optional().default([]),
+    excludedItems: z.array(z.string().uuid()).optional().default([]),
     minSpend: z.coerce.number().min(0).optional().nullable(),
     flatDiscount: z.coerce.number().positive('Discount amount must be greater than 0').optional().nullable(),
   })
@@ -131,8 +141,8 @@ export const dealSchema = z
     }
 
     if (data.type === 'percentage') {
-      if (data.discountPercent == null) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Discount percentage is required', path: ['discountPercent'] });
+      if ((data.discountPercent == null) === (data.flatDiscount == null)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Set either a percentage off or a Rs. amount off each item, not both', path: ['discountPercent'] });
       }
       if (data.applicableItems.length === 0 && data.applicableCategories.length === 0) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Select at least one item or category this discount applies to', path: ['applicableItems'] });

@@ -13,6 +13,7 @@ import {
   getTopItems,
   getNetProfit,
   getDealsPerformance,
+  getDealInsights,
   getSalesByStaff,
   getSalesByOutlet,
   getCancellationRequestsReport,
@@ -45,6 +46,7 @@ reportsRouter.get('/sales-by-payment-method', authenticate, authorize(reportRole
 reportsRouter.get('/top-items', authenticate, authorize(reportRoles), getTopItems);
 reportsRouter.get('/net-profit', authenticate, authorize(reportRoles), getNetProfit);
 reportsRouter.get('/deals-performance', authenticate, authorize(reportRoles), getDealsPerformance);
+reportsRouter.get('/deal-insights', authenticate, authorize(reportRoles), getDealInsights);
 reportsRouter.get('/sales-by-staff', authenticate, authorize(reportRoles), getSalesByStaff);
 reportsRouter.get('/sales-by-outlet', authenticate, authorize(reportRoles), getSalesByOutlet);
 reportsRouter.get('/cancellation-requests', authenticate, authorize(reportRoles), getCancellationRequestsReport);

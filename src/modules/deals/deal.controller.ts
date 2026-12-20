@@ -198,6 +198,7 @@ function buildFlatFields(body: DealInput) {
     applicableCategories: body.applicableCategories ?? [],
     ...bogoFlatMirror(body),
     ...orderDiscountFields(body),
+    ...limitFields(body),
     ...channelAvailabilityFields(body),
   };
 }
@@ -209,10 +210,28 @@ function buildFlatFields(body: DealInput) {
  *  may also carry a minimum spend requirement (a code plus a floor), matching
  *  the pre-split shape. */
 function orderDiscountFields(body: DealInput) {
-  if (body.type !== 'promo_code' && body.type !== 'min_spend') return { minSpend: null, flatDiscount: null };
+  // A percentage deal may take Rs. off each item instead; combos and BOGO have no amount of their own.
+  const amountType = body.type === 'promo_code' || body.type === 'min_spend' || body.type === 'percentage';
   return {
-    minSpend: body.minSpend ?? null,
-    flatDiscount: body.flatDiscount ?? null,
+    minSpend: body.minSpend || null,
+    flatDiscount: amountType ? (body.flatDiscount ?? null) : null,
+  };
+}
+
+/** Limits and eligibility apply to any format; the cap and exclusions only where there is a discount to cap. */
+function limitFields(body: DealInput) {
+  const amountType = body.type === 'promo_code' || body.type === 'min_spend' || body.type === 'percentage';
+  const wholeOrder = body.type === 'promo_code' || body.type === 'min_spend';
+  return {
+    maxUses: body.maxUses ?? null,
+    maxUsesPerCustomer: body.maxUsesPerCustomer ?? null,
+    usePeriod: body.maxUsesPerCustomer ? (body.usePeriod ?? null) : null,
+    maxDiscount: amountType ? (body.maxDiscount ?? null) : null,
+    customerGroups: body.customerGroups ?? [],
+    availableWebsite: body.availableWebsite ?? true,
+    priority: body.priority ?? 5,
+    excludedCategories: wholeOrder ? (body.excludedCategories ?? []) : [],
+    excludedItems: wholeOrder ? (body.excludedItems ?? []) : [],
   };
 }
 

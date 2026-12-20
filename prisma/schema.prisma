@@ -1738,6 +1738,21 @@ model Deal {
   minSpend     Decimal? @db.Decimal(10, 2)
   flatDiscount Decimal? @db.Decimal(10, 2)
 
+  // Usage limits and eligibility (all optional; empty = no limit).
+  maxUses            Int?
+  maxUsesPerCustomer Int?
+  // Window for maxUsesPerCustomer: "day" | "month" (PKT). Null = ever.
+  usePeriod          String?  @db.VarChar(10)
+  maxDiscount        Decimal? @db.Decimal(10, 2)
+  // CRM groups allowed (New, Regular, VIP, At risk, Lost). Empty = everyone.
+  customerGroups     String[] @default([])
+  // Off = not offered on the public website (order source, not order type).
+  availableWebsite   Boolean  @default(true)
+  // 1 = highest. Picks which Minimum Spend deal auto-applies.
+  priority           Int      @default(5)
+  excludedCategories String[] @default([])
+  excludedItems      String[] @default([])
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

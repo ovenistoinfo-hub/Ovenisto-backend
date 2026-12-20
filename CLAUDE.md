@@ -1019,3 +1019,10 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - Links must start with `/` (no scheme, no `//`); photos must be https; Privacy/Terms text is rendered as plain text, never HTML.
 - Not editable: the Events occasion list (tied to backend `EVENT_TYPES`, the inquiry form's validation).
 - **Railway: the website service needs a manual Approve on every deploy** (Hobby plan, one workspace member, commits come from `MAwais08`). Backend and staff app deploy by themselves. Push backend first, then the frontends.
+
+## Deal limits, eligibility and deal view (2026-12-20; schema pushed to staging, not committed at time of writing)
+- **New `Deal` columns (additive):** `maxUses`, `maxUsesPerCustomer`, `usePeriod` (day | month | null = ever), `maxDiscount`, `customerGroups` (CRM segments), `availableWebsite`, `priority` (only picks among qualifying Minimum Spend deals), `excludedCategories` / `excludedItems` (whole-order deals). `minSpend` now applies to every format; a PERCENTAGE deal may use `flatDiscount` = Rs. off each item instead of a percentage.
+- **One rule file:** backend `deals/deal.limits.ts` (`dealUseBlock`, `createOrderWithinDealLimits`, `assertDealUsesAfterWrite` with a row lock). Every new order path must pass the buyer (customer id / phone / website uid) to `revalidateDealLines` and `resolveOrderDiscount`; previews pass `preview: true` when the buyer may be unknown. A per-customer limit needs a phone (walk-ins are refused). Cancelled orders don't count.
+- **Cart pricing of a percentage deal** goes through `itemDealDiscount` (staff `lib/deals.ts`; the website has the same rule in its `lib/deals.ts`). Keep them equal to the server's `revalidatePercentageLine`.
+- **View:** Deals list → name or eye icon → `components/deals/DealViewDialog.tsx` (read-only, with all-time performance and `GET /api/reports/deal-insights`).
+- Loyalty "reward" stays the CRM points system, not a deal type.

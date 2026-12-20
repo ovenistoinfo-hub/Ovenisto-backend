@@ -17,6 +17,7 @@ import { generateOrderNumber, mapOrderOut, validateOrderStock } from '../order/o
 import { emitSelfOrderTableEvent, clearSelfOrderTableState } from './self-order.socket.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../deals/deal.revalidate.js';
+import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic, round2 } from '../deals/deal.pricing.js';
 import { buildPublicMenu } from '../menu/publicMenu.js';
 import { loadBranchMealTypes, assertServedAt } from '../menu/mealTimes.js';
@@ -151,7 +152,7 @@ export const getSelfOrderDeals = asyncHandler(async (req: Request, res: Response
  *  like the rest of this module; outlet is re-derived from the scanned table,
  *  never trusted from the client. */
 export const validateSelfOrderCoupon = asyncHandler(async (req: Request, res: Response) => {
-  const { tableId, code, subtotal } = req.body;
+  const { tableId, code, subtotal, phone } = req.body;
   if (!tableId) throw ApiError.badRequest('tableId is required');
   if (subtotal === undefined || isNaN(Number(subtotal))) throw ApiError.badRequest('subtotal is required');
 
@@ -163,6 +164,8 @@ export const validateSelfOrderCoupon = asyncHandler(async (req: Request, res: Re
     outletId: table.outletId,
     orderType: 'Dine In',
     subtotal: round2(Number(subtotal)),
+    preview: true,
+    buyer: { phone },
   });
   res.json(ApiResponse.success(result));
 });
@@ -266,7 +269,7 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
   if (dealItems.length > 0) {
     // Self-order is dine-in only (a customer scanning a table's QR), so deal
     // channel pricing always resolves against dineInPrice.
-    const revalidatedDealItems = await revalidateDealLines(prisma, 'Dine In', dealItems);
+    const revalidatedDealItems = await revalidateDealLines(prisma, 'Dine In', dealItems, null, { outletId: table.outletId, buyer: { phone: customerPhone } });
     for (const item of revalidatedDealItems) {
       const qty = Math.max(1, Math.trunc(Number(item.qty) || 1));
       const discount = Number(item.discount ?? 0);
@@ -306,6 +309,8 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
     outletId: table.outletId,
     orderType: 'Dine In', // self-order is always dine-in
     subtotal: round2(computedSubtotal),
+    buyer: { phone: customerPhone },
+    lines: keyedItemsData.map((i: any) => ({ menuItemId: i.menuItemId, amount: i.price * i.qty - (i.discount ?? 0) })),
   });
   const orderDiscountAmount = orderDiscount?.amount ?? 0;
   const taxableSubtotal = round2(computedSubtotal - orderDiscountAmount);
@@ -358,7 +363,7 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
 
   const orderNumber = await generateOrderNumber();
 
-  const order = await prisma.order.create({
+  const order = await createOrderWithinDealLimits(prisma, {
     data: {
       orderNumber,
       outletId: table.outletId,
