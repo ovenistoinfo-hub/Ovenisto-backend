@@ -122,7 +122,7 @@ export const getSelfOrderDeals = asyncHandler(async (req: Request, res: Response
       // unauthenticated endpoint. A Minimum Spend deal has no card to show
       // either — it applies on its own via validate-coupon once the cart
       // clears its floor.
-      type: { notIn: ['PROMO_CODE', 'MIN_SPEND'] },
+      type: { notIn: ['PROMO_CODE', 'MIN_SPEND', 'ORDER_DISCOUNT'] },
       // Self-order is always dine-in — a deal disabled for Dine In has no
       // card to show here either.
       availableDineIn: true,
