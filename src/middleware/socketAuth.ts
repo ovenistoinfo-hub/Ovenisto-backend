@@ -62,6 +62,7 @@ export async function socketAuth(
 
     const role = ROLE_MAP[user.role] || user.role;
     socket.data = { userId: user.id, role, outletId: user.outletId };
+    socket.join(`user:${user.id}`); // lets a suspension drop this person's open connections
 
     if (role === 'Super Admin') {
       socket.join('super-admin');

@@ -13,6 +13,7 @@ import type { CreateUserInput, UpdateUserInput, UserQueryInput } from '../auth/a
 import { UserRole } from '@prisma/client';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { userAccessError } from './user.access.js';
+import { getIO } from '../../socket.js';
 
 // Map frontend role string to Prisma enum
 function toPrismaRole(role: string): UserRole {
@@ -200,13 +201,8 @@ export const getUser = asyncHandler(async (req: Request, res: Response) => {
 export const createUser = asyncHandler(async (req: Request, res: Response) => {
   const input = req.body as CreateUserInput;
 
-  // Only an Admin/Super Admin actor may create another owner-role (Super Admin/Admin)
-  // account — Manager is authorized on this route but must not be able to escalate.
   const actorRole = req.user?.role;
-  if (['Super Admin', 'Admin'].includes(input.role) && !['Super Admin', 'Admin'].includes(actorRole ?? '')) {
-    throw ApiError.forbidden('Only an Admin or Super Admin can create an owner account');
-  }
-  // Only a Super Admin gives the Super Admin role, and a branch user creates only in their own branch.
+  // Only a role below your own, and a branch user creates only in their own branch.
   const createScope = resolveOutletScope(req);
   const createDenied = userAccessError({ actorRole: actorRole ?? '', scope: createScope, newRole: input.role, newOutletId: input.outletId });
   if (createDenied) throw ApiError.forbidden(createDenied);
@@ -340,9 +336,12 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   const editDenied = userAccessError({
     actorRole: req.user?.role ?? '',
     scope: resolveOutletScope(req),
-    target: { role: toFrontendRole(existing.role), outletId: existing.outletId },
+    actorId: req.user!.id,
+    target: { id: existing.id, role: toFrontendRole(existing.role), outletId: existing.outletId },
     newRole: input.role,
     newOutletId: input.outletId,
+    write: true,
+    reactivate: input.status === 'active' && existing.status !== 'active',
   });
   if (editDenied === 'User not found') throw ApiError.notFound(editDenied);
   if (editDenied) throw ApiError.forbidden(editDenied);
@@ -392,6 +391,9 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
     },
   });
 
+  // Suspending signs the person out at once: HTTP calls already re-check status, this drops open sockets.
+  if (input.status === 'inactive') getIO()?.in(`user:${id}`).disconnectSockets(true);
+
   // Sync DeliveryRider profile: create if role became Rider, update name/phone if already Rider
   const newRole = updateData.role ?? existing.role;
   if (newRole === 'RIDER') {
@@ -406,63 +408,4 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   }
 
   res.json(ApiResponse.success(mapUser(user), 'User updated successfully'));
-});
-
-/**
- * DELETE /api/users/:id
- * Permanently deletes the user from database (unlinks linked Employee account)
- */
-export const deleteUser = asyncHandler(async (req: Request, res: Response) => {
-  const { id } = req.params;
-
-  // Prevent self-deletion
-  if (req.user!.id === id) {
-    throw ApiError.badRequest('You cannot delete your own account');
-  }
-
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) {
-    throw ApiError.notFound('User not found');
-  }
-
-  const deleteDenied = userAccessError({
-    actorRole: req.user?.role ?? '',
-    scope: resolveOutletScope(req),
-    target: { role: toFrontendRole(user.role), outletId: user.outletId },
-  });
-  if (deleteDenied === 'User not found') throw ApiError.notFound(deleteDenied);
-  if (deleteDenied) throw ApiError.forbidden(deleteDenied);
-
-  await prisma.$transaction(async (tx) => {
-    // 1. Unlink linked Employee (sets userId to null so Employee profile remains intact)
-    await tx.employee.updateMany({
-      where: { userId: id },
-      data: { userId: null },
-    });
-
-    // 2. Delete linked DeliveryRider profile if present
-    await tx.deliveryRider.deleteMany({ where: { userId: id } });
-
-    // 3. Delete user attendance, schedules, leaves, penalties if any
-    await tx.attendanceRecord.deleteMany({ where: { userId: id } });
-    await tx.leaveRequest.deleteMany({ where: { OR: [{ userId: id }, { reviewedById: id }] } });
-    await tx.leaveBalance.deleteMany({ where: { userId: id } });
-    await tx.staffSchedule.deleteMany({ where: { userId: id } });
-    await tx.staffPenalty.deleteMany({ where: { userId: id } });
-
-    // 4. Clear User FK references on operational logs so historical logs remain intact
-    await tx.order.updateMany({ where: { staffId: id }, data: { staffId: null } });
-    await tx.order.updateMany({ where: { acceptedById: id }, data: { acceptedById: null } });
-    await tx.shift.updateMany({ where: { cashierId: id }, data: { cashierId: null } });
-    await tx.stockAdjustment.updateMany({ where: { adjustedById: id }, data: { adjustedById: null } });
-    await tx.warehouse.updateMany({ where: { managerId: id }, data: { managerId: null } });
-    await tx.purchaseRequest.deleteMany({ where: { requestedById: id } });
-    await tx.purchaseRequest.updateMany({ where: { approvedById: id }, data: { approvedById: null } });
-    await tx.purchase.updateMany({ where: { createdById: id }, data: { createdById: null } });
-
-    // 5. Permanently delete User row from Database
-    await tx.user.delete({ where: { id } });
-  }, { timeout: 60000 });
-
-  res.json(ApiResponse.success(null, 'User permanently deleted from database'));
 });

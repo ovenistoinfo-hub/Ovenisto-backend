@@ -26,8 +26,33 @@ describe('userAccessError', () => {
     expect(userAccessError({ actorRole: 'Admin', scope: DHA, newOutletId: MAIN })).toMatch(/own branch/);
   });
 
-  it('allows normal work inside the own branch, and Admin creating Admin', () => {
-    expect(userAccessError({ actorRole: 'Admin', scope: DHA, target: { role: 'Cashier', outletId: DHA }, newRole: 'Admin', newOutletId: DHA })).toBeNull();
-    expect(userAccessError({ actorRole: 'Admin', scope: DHA, newRole: 'Admin' })).toBeNull();
+  const edit = (actorRole: string, role: string, extra = {}) =>
+    userAccessError({ actorRole, scope: DHA, actorId: 'me', target: { id: 'them', role, outletId: DHA }, write: true, ...extra });
+
+  it('allows managing and giving roles below your own', () => {
+    expect(edit('Admin', 'Cashier', { newRole: 'Manager' })).toBeNull();
+    expect(userAccessError({ actorRole: 'Manager', scope: DHA, newRole: 'Cashier' })).toBeNull();
+  });
+
+  it('refuses a role equal to or above your own', () => {
+    expect(userAccessError({ actorRole: 'Admin', scope: DHA, newRole: 'Admin' })).toMatch(/below your own/);
+    expect(userAccessError({ actorRole: 'Manager', scope: DHA, newRole: 'Manager' })).toMatch(/below your own/);
+    expect(edit('Admin', 'Cashier', { newRole: 'Admin' })).toMatch(/below your own/);
+    expect(edit('Admin', 'Admin')).toMatch(/below your own/);
+  });
+
+  it('refuses changing your own account, Super Admin included', () => {
+    for (const actorRole of ['Super Admin', 'Admin']) {
+      expect(userAccessError({ actorRole, scope: null, actorId: 'me', target: { id: 'me', role: actorRole, outletId: DHA }, write: true })).toMatch(/your own access/);
+    }
+  });
+
+  it('still lets an Admin read a peer', () => {
+    expect(userAccessError({ actorRole: 'Admin', scope: DHA, actorId: 'me', target: { id: 'them', role: 'Admin', outletId: DHA } })).toBeNull();
+  });
+
+  it('keeps reactivation for a Super Admin', () => {
+    expect(edit('Admin', 'Cashier', { reactivate: true })).toMatch(/reactivate/);
+    expect(userAccessError({ actorRole: 'Super Admin', scope: null, actorId: 'me', target: { id: 'them', role: 'Cashier', outletId: DHA }, write: true, reactivate: true })).toBeNull();
   });
 });

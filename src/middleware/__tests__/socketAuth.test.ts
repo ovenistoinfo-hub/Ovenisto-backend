@@ -104,7 +104,7 @@ describe('socketAuth middleware', () => {
       outletId: null,
     });
     expect(mockSocket.join).toHaveBeenCalledWith('super-admin');
-    expect(mockSocket.join).toHaveBeenCalledTimes(1);
+    expect(mockSocket.join).toHaveBeenCalledTimes(2);
   });
 
   it('authenticates normal user (e.g. Cashier), maps role, joins outlet:<id> room', async () => {
@@ -125,10 +125,10 @@ describe('socketAuth middleware', () => {
       outletId: 'out-123',
     });
     expect(mockSocket.join).toHaveBeenCalledWith('outlet:out-123');
-    expect(mockSocket.join).toHaveBeenCalledTimes(1);
+    expect(mockSocket.join).toHaveBeenCalledTimes(2);
   });
 
-  it('authenticates user with no outletId, maps role, does not join any room', async () => {
+  it('authenticates user with no outletId, maps role, joins only its own user room', async () => {
     vi.mocked(jwt.verify).mockReturnValue({ userId: 'u3' } as any);
     vi.mocked(prisma.user.findUnique).mockResolvedValue({
       id: 'u3',
@@ -145,6 +145,7 @@ describe('socketAuth middleware', () => {
       role: 'Manager',
       outletId: null,
     });
-    expect(mockSocket.join).not.toHaveBeenCalled();
+    expect(mockSocket.join).toHaveBeenCalledTimes(1);
+    expect(mockSocket.join).toHaveBeenCalledWith(expect.stringMatching(/^user:/));
   });
 });

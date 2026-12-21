@@ -1026,3 +1026,10 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Cart pricing of a percentage deal** goes through `itemDealDiscount` (staff `lib/deals.ts`; the website has the same rule in its `lib/deals.ts`). Keep them equal to the server's `revalidatePercentageLine`.
 - **View:** Deals list → name or eye icon → page `/deals/view/:id` (`pages/DealView.tsx`, laid out like the PDF: basics, items, profit ring from `lib/dealEconomics.ts`, sales from `GET /api/reports/deal-insights`, timing, limits).
 - Loyalty "reward" stays the CRM points system, not a deal type.
+
+## Account rules (2026-12-21, client PDF "Users and security")
+- Rank: Super Admin > Admin > Manager > everyone else. A non-Super-Admin creates, gives or manages only roles below their own (so only a Super Admin makes an Admin).
+- Nobody changes their own account through `/users/:id` (name and password are on Profile).
+- Accounts are never deleted (no `DELETE /users/:id`). Suspend = `status: inactive`, which also drops open sockets; only a Super Admin reactivates.
+- Backend rule: `modules/users/user.access.ts`; staff mirror: `src/lib/userRank.ts`. Keep them in step.
+- `lastLogin` is written only at sign-in, not on token refresh: never use it to auto-suspend unused accounts.

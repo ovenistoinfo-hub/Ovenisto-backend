@@ -4,7 +4,7 @@
  * GET    /api/users/:id  - Get single user (Admin+)
  * POST   /api/users      - Create user (Admin+)
  * PUT    /api/users/:id  - Update user (Admin+)
- * DELETE /api/users/:id  - Deactivate user (Admin+)
+ * Accounts are never deleted: suspend with PUT { status: 'inactive' }.
  */
 
 import { Router } from 'express';
@@ -17,7 +17,6 @@ import {
   getUser,
   createUser,
   updateUser,
-  deleteUser,
   getUnlinkedEmployees,
   getStaffPicker,
 } from './user.controller.js';
@@ -41,6 +40,5 @@ router.post('/', authorize(['Super Admin', 'Admin', 'Manager']), validateRequest
 
 router.get('/:id', authorize(['Super Admin', 'Admin']), getUser);
 router.put('/:id', authorize(['Super Admin', 'Admin']), validateRequest({ body: updateUserSchema }), updateUser);
-router.delete('/:id', authorize(['Super Admin', 'Admin']), deleteUser);
 
 export default router;
