@@ -1251,6 +1251,7 @@ export const getNetProfit = asyncHandler(async (req: Request, res: Response) => 
     ApiResponse.success({
       from: req.query.from as string,
       to: req.query.to as string,
+      orders: completed.length,
       revenue: rev,
       cogs: roundedCogs,
       grossProfit,

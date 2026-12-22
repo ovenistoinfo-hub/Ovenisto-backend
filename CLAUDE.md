@@ -1073,3 +1073,9 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   beep per refresh. New = an alert key this browser has not shown this user (`ovenisto_alerts_seen_<userId>`), never a timestamp. The first load after sign-in is
   silent. Website bookings keep the sound of `WebsiteReservationsWatcher`. `AlertsBell` sits in three headers: AppHeader, Dashboard, Order Monitor.
 - Not built: device registration, alerts by email or WhatsApp, a daily summary, "unusual discount" alerts (the client must set the limit).
+
+## Dashboard "Compare Months" section (2026-12-22, owner)
+- Built instead of the client PDF's separate "Business overview" page: `components/dashboard/PeriodComparison.tsx`, group Sales & Revenue, same `reports` gate as Net Profit.
+- It calls `GET /reports/net-profit` twice (that endpoint now also returns `orders`), so its figures always equal the Net Profit section. Its query key starts with `net-profit`, which is how `refreshSalesSections` reaches it.
+- "This month so far" is set against the SAME days of last month (1–22 Dec against 1–22 Nov), never the full month; "Last full month" compares whole months. Dates: pure `lib/comparePeriods.ts` (tested).
+- Colour means good or bad, not up or down: lower expenses are green. Food cost is neutral because it follows sales.
