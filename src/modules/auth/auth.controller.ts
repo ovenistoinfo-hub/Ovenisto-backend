@@ -14,7 +14,14 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import type { JwtPayload } from '../../types/index.js';
 import { logActivity } from '../users/user.activity.js';
 import { suspendUnusedAccounts, UNUSED_DAYS } from '../users/user.unused.js';
-import type { LoginInput, UpdateProfileInput, ChangePasswordInput, SetPinInput } from './auth.schema.js';
+import type { Prisma } from '@prisma/client';
+import {
+  clearTwoFactor, hashBackupCode, matchTotp, needsTwoFactor, newBackupCodes, newSecret, otpauthUrl, readChallenge,
+  sealSecret, signChallenge, useCode,
+} from './auth.twofactor.js';
+import type {
+  LoginInput, UpdateProfileInput, ChangePasswordInput, SetPinInput, VerifyLoginInput, ResetTwoFactorInput,
+} from './auth.schema.js';
 
 // Helper: map Prisma UserRole enum to frontend-friendly string
 function mapRole(role: string): string {
@@ -88,40 +95,119 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized(`This account was suspended because it was not used for ${UNUSED_DAYS} days. Ask an Admin to reactivate it.`);
   }
 
-  // Generate tokens
-  const role = mapRole(user.role);
-  const accessToken = generateAccessToken(user.id, user.email, role, user.outletId);
-  const refreshToken = generateRefreshToken(user.id);
+  if (needsTwoFactor(user.role)) {
+    const enrolled = await prisma.userTwoFactor.findUnique({ where: { userId: user.id }, select: { userId: true } });
+    if (enrolled) {
+      res.json(ApiResponse.success({ twoFactor: 'code', challenge: signChallenge({ userId: user.id }) }));
+      return;
+    }
+    const secret = newSecret();
+    res.json(ApiResponse.success({
+      twoFactor: 'setup', challenge: signChallenge({ userId: user.id, secret }), secret, otpauthUrl: otpauthUrl(secret, user.email),
+    }));
+    return;
+  }
 
-  // Update last login, and log the sign-in with it
+  res.json(ApiResponse.success(await startSession(user), 'Login successful'));
+});
+
+type SessionUser = Prisma.UserGetPayload<{ include: { outlet: { select: { id: true; name: true; code: true } } } }>;
+
+/** The end of every sign-in: tokens, last login and the activity row. */
+async function startSession(user: SessionUser, summary = 'Signed in') {
+  const role = mapRole(user.role);
   await prisma.$transaction([
     prisma.user.update({ where: { id: user.id }, data: { lastLogin: new Date(), lastSeenAt: new Date() } }),
     logActivity(prisma, {
       outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login',
-      targetUserId: user.id, targetName: user.name, summary: 'Signed in',
+      targetUserId: user.id, targetName: user.name, summary,
     }),
   ]);
+  return {
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role,
+      phone: user.phone,
+      branch: user.branch,
+      avatar: user.avatar,
+      outletId: user.outletId,
+      outlet: user.outlet,
+    },
+    accessToken: generateAccessToken(user.id, user.email, role, user.outletId),
+    refreshToken: generateRefreshToken(user.id),
+  };
+}
 
-  res.json(
-    ApiResponse.success(
-      {
-        user: {
-          id: user.id,
-          name: user.name,
-          email: user.email,
-          role,
-          phone: user.phone,
-          branch: user.branch,
-          avatar: user.avatar,
-          outletId: user.outletId,
-          outlet: user.outlet,
-        },
-        accessToken,
-        refreshToken,
-      },
-      'Login successful'
-    )
-  );
+/**
+ * POST /api/auth/login/verify
+ * Second step for Super Admin and Admin. The first right code of a setup stores the phone and returns the backup codes.
+ */
+export const verifyLogin = asyncHandler(async (req: Request, res: Response) => {
+  const { challenge, code } = req.body as VerifyLoginInput;
+  const c = readChallenge(challenge);
+  if (!c) throw ApiError.unauthorized('This sign-in took too long. Enter your password again.');
+
+  const user = await prisma.user.findUnique({
+    where: { id: c.userId },
+    include: { outlet: { select: { id: true, name: true, code: true } } },
+  });
+  if (!user || user.status !== 'active') throw ApiError.unauthorized('Account is deactivated. Contact your administrator.');
+
+  const wrongCode = async () => {
+    await logActivity(prisma, {
+      outletId: user.outletId, actorId: null, actorName: 'Unknown', action: 'login_failed',
+      targetUserId: user.id, targetName: user.name, summary: 'Sign-in with a wrong authenticator code',
+    });
+    return ApiError.unauthorized('That code is wrong or already used. Wait for the next one and try again.');
+  };
+
+  if (c.secret) {
+    const step = matchTotp(c.secret, code, Date.now());
+    if (step === null) throw await wrongCode();
+    const backupCodes = newBackupCodes();
+    try {
+      // create, not upsert: an older setup challenge must never replace a phone that is already set up.
+      await prisma.$transaction([
+        prisma.userTwoFactor.create({
+          data: { userId: user.id, secret: sealSecret(c.secret), backupCodes: backupCodes.map(hashBackupCode), lastStep: step },
+        }),
+        logActivity(prisma, {
+          outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'two_factor_on',
+          targetUserId: user.id, targetName: user.name, summary: 'Set up the authenticator app',
+        }),
+      ]);
+    } catch (err) {
+      if ((err as { code?: string }).code === 'P2002') {
+        throw ApiError.unauthorized('An authenticator app is already set up for this account. Enter your password again.');
+      }
+      throw err;
+    }
+    res.json(ApiResponse.success({ ...(await startSession(user)), backupCodes }, 'Login successful'));
+    return;
+  }
+
+  const used = await useCode(user.id, code);
+  if (!used) throw await wrongCode();
+  res.json(ApiResponse.success(
+    await startSession(user, used === 'backup' ? 'Signed in with a backup code' : 'Signed in'),
+    'Login successful',
+  ));
+});
+
+/**
+ * POST /api/auth/two-factor/reset
+ * Moves your own authenticator to a new phone: the next sign-in shows a new QR code.
+ * 400, never 401, for a wrong entry: the staff app signs out on a 401.
+ */
+export const resetOwnTwoFactor = asyncHandler(async (req: Request, res: Response) => {
+  const { password, code } = req.body as ResetTwoFactorInput;
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id } });
+  if (!(await bcrypt.compare(password, user.passwordHash))) throw ApiError.badRequest('Current password is incorrect');
+  if (!(await useCode(user.id, code))) throw ApiError.badRequest('That code is wrong or already used');
+  await clearTwoFactor(user, { id: user.id, name: user.name });
+  res.json(ApiResponse.success(null, 'Authenticator removed. Sign in again to set up the new phone.'));
 });
 
 /**

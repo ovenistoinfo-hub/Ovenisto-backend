@@ -126,8 +126,22 @@ model User {
   managerSettlements        CashSettlement[]           @relation("ManagerApprovedSettlements")
   reservationAdvancesCollected Reservation[]          @relation("ReservationAdvanceCollector")
   deviceTokens              DeviceToken[]
+  twoFactor                 UserTwoFactor?
 
   @@map("users")
+}
+
+/// Authenticator app of a Super Admin or Admin. Its own table, so an include of User never carries the secret.
+/// No row = not set up: the next sign-in shows the QR code.
+model UserTwoFactor {
+  userId      String   @id
+  secret      String   @db.VarChar(255) // encrypted, see auth.twofactor.ts
+  backupCodes String[] // hashes of the unused ones
+  lastStep    Int // time step of the last code used, so a code works once
+  enabledAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_two_factor")
 }
 
 model Employee {

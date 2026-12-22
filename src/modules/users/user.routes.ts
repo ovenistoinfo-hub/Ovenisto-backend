@@ -4,6 +4,7 @@
  * GET    /api/users/:id  - Get single user (Admin+)
  * POST   /api/users      - Create user (Admin+)
  * PUT    /api/users/:id  - Update user (Admin+)
+ * POST   /api/users/:id/two-factor/reset - Forget a lost phone (rank rule: in practice Super Admin for an Admin)
  * Accounts are never deleted: suspend with PUT { status: 'inactive' }.
  * GET    /api/users/approvals              - Account approval requests (Super Admin all, Admin/Manager own branch)
  * POST   /api/users/approvals/:id/decide   - Approve or reject (Super Admin; Admin own branch)
@@ -22,6 +23,7 @@ import {
   getUser,
   createUser,
   updateUser,
+  resetTwoFactor,
   getUnlinkedEmployees,
   getStaffPicker,
   getOnlineUsers,
@@ -59,6 +61,7 @@ router.post('/approvals/:id/decide', authorize(['Super Admin', 'Admin']), valida
 router.get('/activity', authorize(['Super Admin', 'Admin']), listActivity);
 
 router.get('/:id', authorize(['Super Admin', 'Admin']), getUser);
+router.post('/:id/two-factor/reset', authorize(['Super Admin', 'Admin']), resetTwoFactor);
 router.put('/:id', authorize(['Super Admin', 'Admin']), validateRequest({ body: updateUserSchema }), updateUser);
 
 export default router;

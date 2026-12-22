@@ -17,6 +17,7 @@ import { suspendUnusedAccounts } from './user.unused.js';
 import { getIO, onlineUserIds } from '../../socket.js';
 import { accountChangeSummary, approvalDecisionError, approvalNeeded } from './user.approval.js';
 import { activityWhere, logActivity } from './user.activity.js';
+import { clearTwoFactor } from '../auth/auth.twofactor.js';
 
 // Several writes per account change; Prisma's 5 s default hit P2028 over the public DB proxy.
 const TX_OPTIONS = { timeout: 20000 };
@@ -137,13 +138,14 @@ export const getUsers = asyncHandler(async (req: Request, res: Response) => {
         status: true,
         lastLogin: true,
         createdAt: true,
+        twoFactor: { select: { enabledAt: true } },
         outlet: { select: { id: true, name: true, code: true } },
       },
     }),
     prisma.user.count({ where }),
   ]);
 
-  const mappedUsers = users.map(mapUser);
+  const mappedUsers = users.map(({ twoFactor, ...u }) => ({ ...mapUser(u), twoFactorOn: !!twoFactor }));
   res.json(ApiResponse.paginated(mappedUsers, page, limit, total));
 });
 
@@ -632,4 +634,23 @@ export const listActivity = asyncHandler(async (req: Request, res: Response) => 
     prisma.activityLog.count({ where }),
   ]);
   res.json(ApiResponse.paginated(rows, page, limit, total));
+});
+
+/**
+ * POST /api/users/:id/two-factor/reset
+ * For an Admin who lost the phone and the backup codes. Their next sign-in shows a new QR code.
+ */
+export const resetTwoFactor = asyncHandler(async (req: Request, res: Response) => {
+  const target = await prisma.user.findUnique({
+    where: { id: req.params.id as string }, select: { id: true, name: true, role: true, outletId: true },
+  });
+  if (!target) throw ApiError.notFound('User not found');
+  const denied = userAccessError({
+    actorId: req.user!.id, actorRole: req.user!.role, scope: resolveOutletScope(req), write: true,
+    target: { id: target.id, role: toFrontendRole(target.role), outletId: target.outletId },
+  });
+  if (denied === 'User not found') throw ApiError.notFound(denied);
+  if (denied) throw ApiError.forbidden(denied);
+  if (!(await clearTwoFactor(target, req.user!))) throw ApiError.badRequest('This account has no authenticator app set up');
+  res.json(ApiResponse.success(null, 'Authenticator reset'));
 });

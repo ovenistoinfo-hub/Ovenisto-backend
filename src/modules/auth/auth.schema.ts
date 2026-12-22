@@ -14,6 +14,16 @@ export const loginSchema = z.object({
   rememberMe: z.boolean().optional().default(false),
 });
 
+export const verifyLoginSchema = z.object({
+  challenge: z.string().min(1).max(2000),
+  code: z.string().trim().min(6, 'Enter the 6-digit code').max(20),
+});
+
+export const resetTwoFactorSchema = z.object({
+  password: z.string().min(1, 'Password is required').max(100),
+  code: z.string().trim().min(6, 'Enter the 6-digit code').max(20),
+});
+
 export const updateProfileSchema = z.object({
   name: z.string().min(1, 'Name is required').max(100).optional(),
   phone: z.string().max(20).optional().nullable(),
@@ -107,6 +117,8 @@ export const userQuerySchema = z.object({
 
 // Type exports
 export type LoginInput = z.infer<typeof loginSchema>;
+export type VerifyLoginInput = z.infer<typeof verifyLoginSchema>;
+export type ResetTwoFactorInput = z.infer<typeof resetTwoFactorSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;
 export type SetPinInput = z.infer<typeof setPinSchema>;

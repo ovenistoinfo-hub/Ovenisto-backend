@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 47 `*.test.ts` files (675 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 48 `*.test.ts` files (685 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1058,4 +1058,11 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   No timer: checked at sign-in and when `GET /users` loads. The clock is `User.lastSeenAt` (default now, so a deploy gives everyone a
   fresh 30 days); `authenticate` moves it at most once an hour. Anything that sets `status: 'active'` must also reset it. Super Admin
   is exempt. The staff login page shows the server's own reason (suspended, waiting for approval, unused).
-- Not built: device registration, authenticator codes, owner alerts.
+- **Authenticator code (2026-12-22, client PDF):** Super Admin and Admin sign in with password, then a 6-digit app code. `POST /auth/login` answers
+  `{ twoFactor: 'setup' | 'code', challenge }` instead of tokens for them; `POST /auth/login/verify` finishes it. No `user_two_factor` row = the next
+  sign-in shows the QR. Rules in backend `auth/auth.twofactor.ts` (tested). Traps: `authenticate` accepts any JWT made with `JWT_SECRET`, so the challenge
+  has its own derived secret; keep `/auth/login` in the verify path or staff `api.ts` treats a wrong code as an expired session; the stored secret is
+  encrypted with a key from `JWT_SECRET`, so changing that needs the `user_two_factor` rows deleted. New phone: Profile (password + code). Lost phone and
+  backup codes: a Super Admin presses Reset code on Users & access; a lone Super Admin needs the row deleted in the database. Test scripts can't get an
+  Admin token with a password alone any more: use a ZZTEST account and compute the code. Never enrol the shared staging accounts in a test.
+- Not built: device registration, owner alerts.

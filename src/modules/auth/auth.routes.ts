@@ -1,6 +1,8 @@
 /**
  * Auth Routes
  * POST /api/auth/login      - Login
+ * POST /api/auth/login/verify - Authenticator or backup code (Super Admin, Admin)
+ * POST /api/auth/two-factor/reset - Move your own authenticator to a new phone
  * POST /api/auth/logout     - Logout
  * GET  /api/auth/me         - Get current user profile
  * PUT  /api/auth/me         - Update own profile
@@ -15,13 +17,18 @@ import { authorize } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validateRequest.js';
 import {
   loginSchema,
+  verifyLoginSchema,
+  resetTwoFactorSchema,
   updateProfileSchema,
   changePasswordSchema,
   refreshTokenSchema,
   setPinSchema,
 } from './auth.schema.js';
+import { readChallenge } from './auth.twofactor.js';
 import {
   login,
+  verifyLogin,
+  resetOwnTwoFactor,
   logout,
   getMe,
   updateMe,
@@ -46,10 +53,23 @@ const loginLimiter = rateLimit({
   message: { success: false, error: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' },
 });
 router.post('/login', loginLimiter, validateRequest({ body: loginSchema }), login);
+// Wrong codes: 5 per 15 minutes for one account, from any address. A right password makes new challenges freely,
+// so the account is the key, never the challenge.
+const codeLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 5,
+  skipSuccessfulRequests: true,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => req.user?.id ?? readChallenge(req.body?.challenge)?.userId ?? ipKeyGenerator(req.ip ?? ''),
+  message: { success: false, error: 'Too many wrong codes. Please wait 15 minutes and try again.' },
+});
+router.post('/login/verify', codeLimiter, validateRequest({ body: verifyLoginSchema }), verifyLogin);
 router.post('/refresh', validateRequest({ body: refreshTokenSchema }), refreshAccessToken);
 
 // Protected routes
 router.post('/logout', authenticate, logout);
+router.post('/two-factor/reset', authenticate, codeLimiter, validateRequest({ body: resetTwoFactorSchema }), resetOwnTwoFactor);
 router.get('/me', authenticate, getMe);
 router.put('/me', authenticate, validateRequest({ body: updateProfileSchema }), updateMe);
 router.put(
