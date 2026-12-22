@@ -59,7 +59,7 @@ const userRoleEnum = z.enum([
 // Roles that can be created without a linked Employee record: the two owner
 // roles (not "staff" in the HR sense) plus Customer Screen (a shared kiosk
 // display, not a person to onboard).
-const employeeLinkExemptRoles = ['Super Admin', 'Admin', 'Customer Screen'];
+export const employeeLinkExemptRoles = ['Super Admin', 'Admin', 'Customer Screen'];
 
 export const createUserSchema = z
   .object({

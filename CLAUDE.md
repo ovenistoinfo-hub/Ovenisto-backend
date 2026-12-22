@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 39 `*.test.ts` files (621 tests, 2026-12-12)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 45 `*.test.ts` files (665 tests, 2026-12-21)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1030,6 +1030,22 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 ## Account rules (2026-12-21, client PDF "Users and security")
 - Rank: Super Admin > Admin > Manager > everyone else. A non-Super-Admin creates, gives or manages only roles below their own (so only a Super Admin makes an Admin).
 - Nobody changes their own account through `/users/:id` (name and password are on Profile).
-- Accounts are never deleted (no `DELETE /users/:id`). Suspend = `status: inactive`, which also drops open sockets; only a Super Admin reactivates.
+- Accounts are never deleted (no `DELETE /users/:id`). Suspend = `status: inactive`, which also drops open sockets and applies at once.
 - Backend rule: `modules/users/user.access.ts`; staff mirror: `src/lib/userRank.ts`. Keep them in step.
 - `lastLogin` is written only at sign-in, not on token refresh: never use it to auto-suspend unused accounts.
+- **Account approval (owner's rule, 2026-12-22; differs from the client PDF):** the Super Admin owns the chain and a
+  branch Admin owns their branch, so their changes apply at once (still rank-limited: an Admin can't make an Admin).
+  A Manager's new account becomes an `AccountApproval` row (`account_approvals`, pushed to staging 2026-12-21). A new account is saved `status: 'pending'` and login refuses it;
+  a rejected one becomes `'rejected'` and frees its employee record. Its email can be requested again (createUser reuses the rejected row). A branch Admin (own branch, roles below Admin) or the Super Admin approves, never their own request,
+  and not for a new account without an employee record (except Super Admin / Admin / Customer Screen). Rules:
+  backend `users/user.approval.ts` (tested), staff mirror `src/lib/accountApproval.ts`. A pending/rejected account's status
+  changes only through its request (PUT gives 400); a second open request of the same type gives 409 (checked under a
+  `FOR UPDATE` lock on the user row).
+- **Activity log:** `ActivityLog` (`activity_logs`), written in the same transaction as each account change, plus sign-in,
+  wrong password and refused sign-in. Endpoints: `GET /users/approvals` (Super Admin all, Admin/Manager own branch),
+  `POST /users/approvals/:id/decide` (Super Admin; Admin own branch), `GET /users/activity` (Super Admin, Admin; branch-scoped). The staff
+  Users page shows them as tabs (Accounts, Approvals, Activity) (`components/users/AccountApprovals.tsx`, `AccountActivity.tsx`); no
+  separate pages or menu items.
+- `GET /users/activity` also takes `from`/`to` (PKT dates) and `type` (`signins` | `problems` | `changes`), via pure `activityWhere` (tested). On desktop only the list under each tab scrolls.
+- The account transactions use `{ timeout: 20000 }`: the 5 s default hit P2028 over the public DB proxy.
+- Not built: device registration, authenticator codes, owner alerts, the 30-day auto-suspend.

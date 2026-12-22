@@ -50,9 +50,4 @@ describe('userAccessError', () => {
   it('still lets an Admin read a peer', () => {
     expect(userAccessError({ actorRole: 'Admin', scope: DHA, actorId: 'me', target: { id: 'them', role: 'Admin', outletId: DHA } })).toBeNull();
   });
-
-  it('keeps reactivation for a Super Admin', () => {
-    expect(edit('Admin', 'Cashier', { reactivate: true })).toMatch(/reactivate/);
-    expect(userAccessError({ actorRole: 'Super Admin', scope: null, actorId: 'me', target: { id: 'them', role: 'Cashier', outletId: DHA }, write: true, reactivate: true })).toBeNull();
-  });
 });

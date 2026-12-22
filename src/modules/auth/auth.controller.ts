@@ -12,6 +12,7 @@ import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import type { JwtPayload } from '../../types/index.js';
+import { logActivity } from '../users/user.activity.js';
 import type { LoginInput, UpdateProfileInput, ChangePasswordInput, SetPinInput } from './auth.schema.js';
 
 // Helper: map Prisma UserRole enum to frontend-friendly string
@@ -62,14 +63,24 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized('Invalid email or password');
   }
 
-  if (user.status !== 'active') {
-    throw ApiError.unauthorized('Account is deactivated. Contact your administrator.');
-  }
-
-  // Verify password
+  // Password first, so the account's status is only revealed to someone who knows it.
   const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
   if (!isPasswordValid) {
+    await logActivity(prisma, {
+      outletId: user.outletId, actorId: null, actorName: 'Unknown', action: 'login_failed',
+      targetUserId: user.id, targetName: user.name, summary: 'Sign-in with a wrong password',
+    });
     throw ApiError.unauthorized('Invalid email or password');
+  }
+
+  if (user.status !== 'active') {
+    await logActivity(prisma, {
+      outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login_blocked',
+      targetUserId: user.id, targetName: user.name, summary: `Sign-in refused: account ${user.status}`,
+    });
+    throw ApiError.unauthorized(user.status === 'pending'
+      ? "This account is waiting for approval."
+      : 'Account is deactivated. Contact your administrator.');
   }
 
   // Generate tokens
@@ -77,11 +88,14 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
   const accessToken = generateAccessToken(user.id, user.email, role, user.outletId);
   const refreshToken = generateRefreshToken(user.id);
 
-  // Update last login
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { lastLogin: new Date() },
-  });
+  // Update last login, and log the sign-in with it
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: user.id }, data: { lastLogin: new Date() } }),
+    logActivity(prisma, {
+      outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login',
+      targetUserId: user.id, targetName: user.name, summary: 'Signed in',
+    }),
+  ]);
 
   res.json(
     ApiResponse.success(

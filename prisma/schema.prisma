@@ -2066,3 +2066,44 @@ model OutletIngredientSupplier {
   @@map("outlet_ingredient_suppliers")
 }
 
+
+// Owner approval of account changes made by anyone but the Super Admin (client PDF "Users and security").
+// No foreign keys: accounts are never deleted, and the request keeps the names as they were.
+model AccountApproval {
+  id              String    @id @default(uuid())
+  type            String    @db.VarChar(20) // new_account | role_change | reactivate
+  status          String    @default("pending") @db.VarChar(20) // pending | approved | rejected
+  targetUserId    String
+  targetName      String    @db.VarChar(100)
+  outletId        String?
+  requestedById   String
+  requestedByName String    @db.VarChar(100)
+  fromRole        String?   @db.VarChar(30)
+  newRole         String?   @db.VarChar(30) // role_change only
+  decidedById     String?
+  decidedByName   String?   @db.VarChar(100)
+  decidedAt       DateTime?
+  note            String?   @db.VarChar(200)
+  createdAt       DateTime  @default(now())
+
+  @@index([status, outletId])
+  @@index([targetUserId])
+  @@map("account_approvals")
+}
+
+// Who did what to login accounts, plus sign-ins. Written in the same transaction as the change.
+model ActivityLog {
+  id           String   @id @default(uuid())
+  outletId     String?
+  actorId      String?
+  actorName    String   @db.VarChar(100)
+  action       String   @db.VarChar(40)
+  targetUserId String?
+  targetName   String?  @db.VarChar(100)
+  summary      String   @db.VarChar(300)
+  createdAt    DateTime @default(now())
+
+  @@index([outletId, createdAt])
+  @@index([createdAt])
+  @@map("activity_logs")
+}

@@ -5,9 +5,13 @@
  * POST   /api/users      - Create user (Admin+)
  * PUT    /api/users/:id  - Update user (Admin+)
  * Accounts are never deleted: suspend with PUT { status: 'inactive' }.
+ * GET    /api/users/approvals              - Account approval requests (Super Admin all, Admin/Manager own branch)
+ * POST   /api/users/approvals/:id/decide   - Approve or reject (Super Admin; Admin own branch)
+ * GET    /api/users/activity               - Account activity log (Super Admin, Admin)
  */
 
 import { Router } from 'express';
+import { z } from 'zod';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
 import { validateRequest } from '../../middleware/validateRequest.js';
@@ -19,7 +23,15 @@ import {
   updateUser,
   getUnlinkedEmployees,
   getStaffPicker,
+  listApprovals,
+  decideApproval,
+  listActivity,
 } from './user.controller.js';
+
+const decideSchema = z.object({
+  decision: z.enum(['approve', 'reject']),
+  note: z.string().max(200).optional(),
+});
 
 const router = Router();
 
@@ -37,6 +49,11 @@ router.get('/staff-picker', authorize(cancellationStaffRoles), getStaffPicker);
 router.get('/unlinked-employees', authorize(['Super Admin', 'Admin', 'Manager']), getUnlinkedEmployees);
 router.get('/', authorize(['Super Admin', 'Admin', 'Manager']), validateRequest({ query: userQuerySchema }), getUsers);
 router.post('/', authorize(['Super Admin', 'Admin', 'Manager']), validateRequest({ body: createUserSchema }), createUser);
+
+// Registered before /:id so "approvals" and "activity" are never read as an id.
+router.get('/approvals', authorize(['Super Admin', 'Admin', 'Manager']), listApprovals);
+router.post('/approvals/:id/decide', authorize(['Super Admin', 'Admin']), validateRequest({ body: decideSchema }), decideApproval);
+router.get('/activity', authorize(['Super Admin', 'Admin']), listActivity);
 
 router.get('/:id', authorize(['Super Admin', 'Admin']), getUser);
 router.put('/:id', authorize(['Super Admin', 'Admin']), validateRequest({ body: updateUserSchema }), updateUser);

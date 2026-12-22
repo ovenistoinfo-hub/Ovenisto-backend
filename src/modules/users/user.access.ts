@@ -16,8 +16,6 @@ export interface UserAccessInput {
   newOutletId?: string | null;
   /** True when the target is being changed; reading skips the self and rank rules. */
   write?: boolean;
-  /** True when a suspended account is being switched back on. */
-  reactivate?: boolean;
 }
 
 /** Higher number = more access. Every role not listed is 0. */
@@ -36,6 +34,5 @@ export function userAccessError(i: UserAccessInput): string | null {
   if (i.write && i.target && rank(i.target.role) >= rank(i.actorRole)) return 'You can only manage roles below your own';
   if (i.newRole && rank(i.newRole) >= rank(i.actorRole)) return 'You can only give a role below your own';
   if (i.newOutletId && i.scope && i.newOutletId !== i.scope) return 'You can only manage accounts in your own branch';
-  if (i.reactivate) return 'Only a Super Admin can reactivate a suspended account';
   return null;
 }
