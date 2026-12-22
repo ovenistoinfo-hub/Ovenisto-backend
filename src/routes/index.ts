@@ -7,6 +7,7 @@ import { Router, type Request, type Response } from 'express';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import authRoutes from '../modules/auth/auth.routes.js';
 import userRoutes from '../modules/users/user.routes.js';
+import { alertsRouter } from '../modules/alerts/alert.routes.js';
 import outletRoutes from '../modules/outlets/outlet.routes.js';
 import settingsRoutes from '../modules/settings/settings.routes.js';
 import menuRoutes from '../modules/menu/menu.routes.js';
@@ -121,6 +122,7 @@ router.get('/', (_req: Request, res: Response) => {
 // Phase 1: Authentication & Users
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
+router.use('/alerts', alertsRouter);
 
 // Phase 2: Settings & Outlets
 router.use('/settings', settingsRoutes);

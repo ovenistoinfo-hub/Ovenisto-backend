@@ -168,6 +168,7 @@ export interface RefundDueRow {
   customerName: string | null;
   phone: string | null;
   orderStatus: string;
+  outletId: string | null;
 }
 
 const REFUND_ORDER_SELECT = {
@@ -186,6 +187,11 @@ const REFUND_ORDER_SELECT = {
  */
 export async function listRefundsDue(scope: string | null): Promise<RefundDueRow[]> {
   await expireStalePaymentOrders(scope ? { outletId: scope } : {});
+  return readRefundsDue(scope);
+}
+
+/** The list alone, without expiring unpaid orders first (that writes and asks Safepay): for the polled alerts. */
+export async function readRefundsDue(scope: string | null): Promise<RefundDueRow[]> {
   const scopeClause = scope ? Prisma.sql`AND o."outletId" = ${scope}` : Prisma.empty;
   const candidates = await prisma.$queryRaw<{ id: string }[]>`
     SELECT o.id
@@ -221,6 +227,7 @@ export async function listRefundsDue(scope: string | null): Promise<RefundDueRow
           customerName: o.customerName,
           phone: o.phone,
           orderStatus: o.status.toLowerCase(),
+          outletId: o.outletId,
         };
       })
   );

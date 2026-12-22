@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 48 `*.test.ts` files (685 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 49 `*.test.ts` files (694 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1065,4 +1065,11 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   encrypted with a key from `JWT_SECRET`, so changing that needs the `user_two_factor` rows deleted. New phone: Profile (password + code). Lost phone and
   backup codes: a Super Admin presses Reset code on Users & access; a lone Super Admin needs the row deleted in the database. Test scripts can't get an
   Admin token with a password alone any more: use a ZZTEST account and compute the code. Never enrol the shared staging accounts in a test.
-- Not built: device registration, owner alerts.
+- **Staff alerts (2026-12-22, owner: "poore software ke alerts"):** the bell shows what needs a person now. Backend `modules/alerts`: `GET /api/alerts` works
+  each alert out at read time from existing rows (no table, no timer, no writes). Who gets which kind is `ROLE_ALERTS` in `alert.rules.ts` (tested): only people
+  who can act on it, own branch only; Super Admin gets money, returns, accounts, main-warehouse demands and Admins' leave, not daily branch noise. A new kind
+  needs a source in `alert.service.ts`, the role list and an entry in staff `components/alerts/alertMeta.ts` (icon, page, the permission that page's route needs).
+- Staff side: one `AlertsWatcher` in `App.tsx` (so POS counts too) refreshes on socket events and every 120 s while the tab is visible, then shows one toast and one
+  beep per refresh. New = an alert key this browser has not shown this user (`ovenisto_alerts_seen_<userId>`), never a timestamp. The first load after sign-in is
+  silent. Website bookings keep the sound of `WebsiteReservationsWatcher`. `AlertsBell` sits in three headers: AppHeader, Dashboard, Order Monitor.
+- Not built: device registration, alerts by email or WhatsApp, a daily summary, "unusual discount" alerts (the client must set the limit).
