@@ -1,6 +1,6 @@
 /** Who hears about what. Pure, so the whole role table is tested without a database. */
 export const ALERT_KINDS = [
-  'cash_difference', 'refund_due',
+  'cash_difference', 'refund_due', 'big_discount',
   'cancellation', 'website_order', 'kitchen_delay', 'delivery_returned',
   'low_stock', 'expiring', 'expired', 'purchase_request', 'demand',
   'booking', 'inquiry', 'leave', 'account_request', 'account_change',
@@ -13,10 +13,10 @@ export type AlertKind = (typeof ALERT_KINDS)[number];
  * branch's daily stock and kitchen noise. A role that isn't listed gets no bell.
  */
 export const ROLE_ALERTS: Partial<Record<string, readonly AlertKind[]>> = {
-  'Super Admin': ['cash_difference', 'refund_due', 'delivery_returned', 'demand', 'leave', 'account_request', 'account_change'],
+  'Super Admin': ['cash_difference', 'refund_due', 'big_discount', 'delivery_returned', 'demand', 'leave', 'account_request', 'account_change'],
   Admin: ALERT_KINDS,
   Manager: [
-    'cash_difference', 'refund_due', 'cancellation', 'website_order', 'kitchen_delay', 'low_stock', 'demand', 'booking', 'inquiry',
+    'cash_difference', 'refund_due', 'big_discount', 'cancellation', 'website_order', 'kitchen_delay', 'low_stock', 'demand', 'booking', 'inquiry',
   ],
   'Store Manager': ['low_stock', 'expiring', 'expired', 'demand'],
   'Kitchen Manager': ['kitchen_delay', 'expiring', 'expired'],
@@ -63,6 +63,16 @@ export function nameList(names: string[], max = 3): string {
 
 export function cashDifferenceText(diff: number): string {
   return `Rs. ${Math.abs(diff).toLocaleString('en-US')} ${diff < 0 ? 'short' : 'over'}`;
+}
+
+/**
+ * What staff took off a bill by hand: rupees, and percent of the bill before it. A deal's own lines never count.
+ * shortcut: reads the per-item "Disc" box only, the one place staff can type a discount; extend it if an order-level box is added.
+ */
+export function handDiscount(lines: { price: unknown; qty: number; discount: unknown; dealId: string | null }[]): { rupees: number; percent: number } {
+  const gross = lines.reduce((s, l) => s + Number(l.price) * l.qty, 0);
+  const rupees = lines.reduce((s, l) => s + (l.dealId ? 0 : Number(l.discount)), 0);
+  return { rupees, percent: gross > 0 ? Math.round((rupees / gross) * 1000) / 10 : 0 };
 }
 
 /** One alert per warehouse, however many rows are behind it. */

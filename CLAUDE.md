@@ -1069,6 +1069,9 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   each alert out at read time from existing rows (no table, no timer, no writes). Who gets which kind is `ROLE_ALERTS` in `alert.rules.ts` (tested): only people
   who can act on it, own branch only; Super Admin gets money, returns, accounts, main-warehouse demands and Admins' leave, not daily branch noise. A new kind
   needs a source in `alert.service.ts`, the role list and an entry in staff `components/alerts/alertMeta.ts` (icon, page, the permission that page's route needs).
+- **Discount alert (2026-12-22, owner):** Settings → General → Operations → "Discount alert (%)" (`Settings.discountAlertPercent`, per branch, null = off). `big_discount` goes to Super Admin,
+  Admin and Manager when hand-typed discounts (the POS "Disc" box, lines without a `dealId`) are above that share of the whole bill (`handDiscount`, tested). Deals, promo codes and points
+  never count. It is worked out at read time, so a changed limit also applies to the last 7 days of orders. The public settings read hides the limit.
 - Staff side: one `AlertsWatcher` in `App.tsx` (so POS counts too) refreshes on socket events and every 120 s while the tab is visible, then shows one toast and one
   beep per refresh. New = an alert key this browser has not shown this user (`ovenisto_alerts_seen_<userId>`), never a timestamp. The first load after sign-in is
   silent. Website bookings keep the sound of `WebsiteReservationsWatcher`. `AlertsBell` sits in three headers: AppHeader, Dashboard, Order Monitor.

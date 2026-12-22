@@ -28,6 +28,8 @@ export const updateSettingsSchema = z.object({
     if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
   }).transform(normalizeCrmConfigInput).optional(),
   graceMinutes: z.coerce.number().min(10).max(30).optional(),
+  // Not coerced: null means "no alert", and coercing would turn it into 0.
+  discountAlertPercent: z.number().int().min(0).max(99).nullable().optional(),
   paymentMethods: z.array(z.string().trim().min(1)).optional(),
 });
 

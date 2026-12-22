@@ -56,7 +56,7 @@ export const getSettings = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.notFound('Restaurant settings not configured yet');
   }
   // The public read (QR page) has no use for staff rules.
-  if (!user) settings = { ...settings, crmConfig: {}, shiftConfig: {}, graceMinutes: 0 } as typeof settings;
+  if (!user) settings = { ...settings, crmConfig: {}, shiftConfig: {}, graceMinutes: 0, discountAlertPercent: null } as typeof settings;
 
   res.json(ApiResponse.success({ ...settings, taxRate: Number(settings.taxRate) }));
 });

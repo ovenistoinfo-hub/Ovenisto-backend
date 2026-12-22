@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ALERT_KINDS, ROLE_ALERTS, batchWarning, cashDifferenceText, groupByWarehouse, nameList } from '../alert.rules.js';
+import { ALERT_KINDS, ROLE_ALERTS, batchWarning, cashDifferenceText, groupByWarehouse, handDiscount, nameList } from '../alert.rules.js';
 
 describe('ROLE_ALERTS', () => {
   it('gives a branch Admin everything', () => expect(ROLE_ALERTS.Admin).toEqual(ALERT_KINDS));
@@ -10,12 +10,28 @@ describe('ROLE_ALERTS', () => {
     expect(who('account_request')).toEqual(['Super Admin', 'Admin']);
     expect(who('account_change')).toEqual(['Super Admin', 'Admin']);
     expect(who('cancellation')).toEqual(['Admin', 'Manager']);
+    expect(who('big_discount')).toEqual(['Super Admin', 'Admin', 'Manager']);
   });
   it('spares the Super Admin daily branch noise', () => {
     for (const k of ['low_stock', 'kitchen_delay', 'expiring', 'expired', 'website_order'] as const) expect(ROLE_ALERTS['Super Admin']).not.toContain(k);
   });
   it('gives other roles no alerts', () => {
     for (const r of ['Cashier', 'Waiter', 'Rider', 'Kitchen Staff', 'Accountant', 'Floor Manager', 'Customer Screen']) expect(ROLE_ALERTS[r]).toBeUndefined();
+  });
+});
+
+describe('handDiscount', () => {
+  const line = (price: number, qty: number, discount: number, dealId: string | null = null) => ({ price, qty, discount, dealId });
+  it('is a share of the whole bill', () => {
+    expect(handDiscount([line(500, 2, 200), line(1000, 1, 0)])).toEqual({ rupees: 200, percent: 10 });
+    expect(handDiscount([line(300, 1, 61)]).percent).toBe(20.3);
+  });
+  it('ignores what a deal took off', () => {
+    expect(handDiscount([line(1000, 1, 500, 'd'), line(1000, 1, 100)])).toEqual({ rupees: 100, percent: 5 });
+  });
+  it('survives an empty or free bill', () => {
+    expect(handDiscount([]).percent).toBe(0);
+    expect(handDiscount([line(0, 1, 0)]).percent).toBe(0);
   });
 });
 

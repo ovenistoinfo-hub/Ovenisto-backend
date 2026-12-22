@@ -220,6 +220,8 @@ model Settings {
   shiftConfig       Json     @default("{}")
   crmConfig         Json     @default("{}")
   graceMinutes      Int      @default(15)
+  /// Alert when staff take more than this % off a bill by hand. Null = no alert.
+  discountAlertPercent Int?
   paymentMethods    String[] @default(["Cash", "Credit Card", "Account", "JazzCash", "EasyPaisa"])
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt

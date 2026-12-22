@@ -2,7 +2,7 @@ import { prisma } from '../../config/database.js';
 import { AWAITING_ACCEPTANCE_WHERE } from '../order/order.acceptance.js';
 import { readRefundsDue } from '../payments/payment.service.js';
 import {
-  KITCHEN_DELAY_MS, STALE_ORDER_MS, WEBSITE_WAIT_MS, batchWarning, cashDifferenceText, groupByWarehouse,
+  KITCHEN_DELAY_MS, STALE_ORDER_MS, WEBSITE_WAIT_MS, batchWarning, cashDifferenceText, groupByWarehouse, handDiscount,
   type Alert, type AlertKind,
 } from './alert.rules.js';
 
@@ -49,6 +49,36 @@ const SOURCES: Record<AlertKind, (c: Ctx) => Promise<Alert[]>> = {
       title: `Refund due: Rs. ${r.due.toLocaleString('en-US')}`,
       detail: `Order ${r.orderNumber}${r.customerName ? `, ${r.customerName}` : ''}. Paid online.`, at: r.paidAt, outletId: r.outletId,
     }));
+  },
+
+  async big_discount({ me, outlet, since }) {
+    const limits = await prisma.settings.findMany({
+      where: { outletId: me.scope ?? { not: null }, discountAlertPercent: { not: null } },
+      select: { outletId: true, discountAlertPercent: true },
+    });
+    if (limits.length === 0) return [];
+    const limitOf = new Map(limits.map((l) => [l.outletId, l.discountAlertPercent!]));
+    const rows = await prisma.order.findMany({
+      where: {
+        ...outlet, createdAt: { gte: since }, status: { not: 'CANCELLED' },
+        items: { some: { status: 'active', dealId: null, discount: { gt: 0 } } },
+        OR: [{ staffId: null }, { staffId: { not: me.id } }],
+      },
+      select: {
+        id: true, orderNumber: true, staffName: true, createdAt: true, outletId: true,
+        items: { where: { status: 'active' }, select: { price: true, qty: true, discount: true, dealId: true } },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    return rows.flatMap((o) => {
+      const limit = limitOf.get(o.outletId);
+      const { rupees, percent } = handDiscount(o.items);
+      if (limit == null || percent <= limit) return [];
+      return [one('big_discount', o.id, {
+        title: `${percent}% discount on ${o.orderNumber}`,
+        detail: `Rs. ${rupees.toLocaleString('en-US')} off, by ${o.staffName ?? 'staff'}. Your limit is ${limit}%.`, at: o.createdAt, outletId: o.outletId,
+      })];
+    }).slice(0, PER_KIND);
   },
 
   async cancellation({ me, outlet }) {
