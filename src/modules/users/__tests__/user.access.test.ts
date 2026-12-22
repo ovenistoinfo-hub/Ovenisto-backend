@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { userAccessError } from '../user.access.js';
+import { employmentEndError, userAccessError } from '../user.access.js';
 
 const DHA = 'outlet-dha';
 const MAIN = 'outlet-main';
@@ -49,5 +49,22 @@ describe('userAccessError', () => {
 
   it('still lets an Admin read a peer', () => {
     expect(userAccessError({ actorRole: 'Admin', scope: DHA, actorId: 'me', target: { id: 'them', role: 'Admin', outletId: DHA } })).toBeNull();
+  });
+});
+
+describe('employmentEndError', () => {
+  const end = (actorRole: string, role: string, extra = {}) =>
+    employmentEndError({ actorId: 'me', actorRole, scope: actorRole === 'Super Admin' ? null : DHA, login: { id: 'them', role, outletId: DHA, ...extra } });
+
+  it('lets an Admin end the employment of someone below them', () => {
+    expect(end('Admin', 'Cashier')).toBeNull();
+    expect(end('Super Admin', 'Admin')).toBeNull();
+  });
+
+  it('refuses a peer, a Super Admin, themselves and another branch', () => {
+    expect(end('Admin', 'Admin')).toMatch(/below your own/);
+    expect(end('Admin', 'Super Admin')).toMatch(/Super Admin/);
+    expect(end('Super Admin', 'Super Admin', { id: 'me' })).toMatch(/your own employment/);
+    expect(end('Admin', 'Cashier', { outletId: MAIN })).toMatch(/another branch/);
   });
 });

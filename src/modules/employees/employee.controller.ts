@@ -2,11 +2,16 @@
  * Employee Controller
  */
 import type { Request, Response } from 'express';
+import type { Prisma, Employee } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { resolveOutletScope, resolveCreateOutlet } from '../../middleware/outletScope.js';
+import { getIO } from '../../socket.js';
+import { employmentEndError } from '../users/user.access.js';
+import { logActivity } from '../users/user.activity.js';
+import { toFrontendRole } from '../users/user.controller.js';
 
 const supervisorSelect = { id: true, firstName: true, lastName: true };
 const userSelect = { id: true, name: true, email: true };
@@ -168,6 +173,33 @@ export const createEmployee = asyncHandler(async (req: Request, res: Response) =
   }
 });
 
+/**
+ * Every way of ending employment goes through here: the employee row and the linked login change together.
+ * Only an active login is touched; a rehire does not switch it back on (that is done on Users & access).
+ */
+async function endEmployment(req: Request, userId: string | null, save: (db: Prisma.TransactionClient) => Promise<Employee>) {
+  const actor = req.user!;
+  const result = await prisma.$transaction(async (tx) => {
+    const login = userId ? await tx.user.findUnique({ where: { id: userId } }) : null;
+    const suspend = login?.status === 'active';
+    if (login && suspend) {
+      const denied = employmentEndError({
+        actorId: actor.id, actorRole: actor.role, scope: resolveOutletScope(req),
+        login: { id: login.id, role: toFrontendRole(login.role), outletId: login.outletId },
+      });
+      if (denied) throw new ApiError(denied, 403);
+      await tx.user.update({ where: { id: login.id }, data: { status: 'inactive' } });
+      await logActivity(tx, {
+        outletId: login.outletId, actorId: actor.id, actorName: actor.name, action: 'account_suspended',
+        targetUserId: login.id, targetName: login.name, summary: 'Suspended the account: employment ended',
+      });
+    }
+    return { employee: await save(tx), suspended: suspend };
+  }, { timeout: 20000 });
+  if (result.suspended) getIO()?.in(`user:${userId}`).disconnectSockets(true);
+  return result;
+}
+
 export const updateEmployee = asyncHandler(async (req: Request, res: Response) => {
   const existing = await prisma.employee.findUnique({ where: { id: req.params.id } });
   if (!existing) throw new ApiError('Employee not found', 404);
@@ -214,7 +246,7 @@ export const updateEmployee = asyncHandler(async (req: Request, res: Response) =
   }
 
   try {
-    const e = await prisma.employee.update({
+    const save = (db: Prisma.TransactionClient) => db.employee.update({
       where: { id: req.params.id },
       data: {
         firstName: firstName ?? existing.firstName,
@@ -244,6 +276,8 @@ export const updateEmployee = asyncHandler(async (req: Request, res: Response) =
         status: status ?? existing.status,
       },
     });
+    const ending = status === 'inactive' && existing.status !== 'inactive';
+    const e = ending ? (await endEmployment(req, existing.userId, save)).employee : await save(prisma);
     return res.json(ApiResponse.success(mapEmployee(e), 'Employee updated'));
   } catch (err: any) {
     if (err.code === 'P2002') throw new ApiError('This user account is already linked to another employee', 400);
@@ -256,7 +290,8 @@ export const deleteEmployee = asyncHandler(async (req: Request, res: Response) =
   if (!existing) throw new ApiError('Employee not found', 404);
   const scope = resolveOutletScope(req);
   if (scope && existing.outletId !== scope) throw new ApiError('Employee not found', 404);
-  const e = await prisma.employee.update({ where: { id: req.params.id }, data: { status: 'inactive', terminationDate: new Date(), terminationReason: 'Deactivated' } });
+  const { employee: e } = await endEmployment(req, existing.userId, (db) =>
+    db.employee.update({ where: { id: req.params.id }, data: { status: 'inactive', terminationDate: new Date(), terminationReason: 'Deactivated' } }));
   return res.json(ApiResponse.success(mapEmployee(e), 'Employee deactivated'));
 });
 
@@ -271,16 +306,16 @@ export const terminateEmployee = asyncHandler(async (req: Request, res: Response
   const scope = resolveOutletScope(req);
   if (scope && existing.outletId !== scope) throw new ApiError('Employee not found', 404);
 
-  const e = await prisma.employee.update({
+  const { employee: e, suspended } = await endEmployment(req, existing.userId, (db) => db.employee.update({
     where: { id: req.params.id },
     data: {
       status: 'inactive',
       terminationDate: new Date(),
       terminationReason: reason.trim(),
     },
-  });
+  }));
 
-  return res.json(ApiResponse.success(mapEmployee(e), 'Employee terminated successfully'));
+  return res.json(ApiResponse.success(mapEmployee(e), suspended ? 'Employee terminated and login suspended' : 'Employee terminated successfully'));
 });
 
 export const rehireEmployee = asyncHandler(async (req: Request, res: Response) => {

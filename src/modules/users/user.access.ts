@@ -22,6 +22,17 @@ export interface UserAccessInput {
 const ROLE_RANK: Record<string, number> = { 'Super Admin': 3, Admin: 2, Manager: 1 };
 const rank = (role: string) => ROLE_RANK[role] ?? 0;
 
+/**
+ * May this person end someone's employment, given that it suspends the linked login too?
+ * Same rank rules as Users & access, so HR is not a way around them.
+ */
+export function employmentEndError(i: { actorId: string; actorRole: string; scope: string | null; login: { id: string; role: string; outletId: string | null } }): string | null {
+  const denied = userAccessError({ actorId: i.actorId, actorRole: i.actorRole, scope: i.scope, target: i.login, write: true });
+  if (denied === 'You cannot change your own access') return 'You cannot end your own employment';
+  if (denied === 'User not found') return 'The login linked to this employee belongs to another branch';
+  return denied;
+}
+
 /** Returns an error message when the action is not allowed, else null. */
 export function userAccessError(i: UserAccessInput): string | null {
   // Nobody changes their own account here, Super Admin included (name and password are on Profile).

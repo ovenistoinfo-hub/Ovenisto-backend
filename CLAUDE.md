@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 45 `*.test.ts` files (665 tests, 2026-12-21)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 46 `*.test.ts` files (673 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -901,11 +901,10 @@ From the owner's mockup PDFs; staff control all of it from the staff app (no web
 
 ## MCP Tools: code-review-graph
 
-**IMPORTANT: This project has a knowledge graph. ALWAYS use the
-code-review-graph MCP tools BEFORE using Grep/Glob/Read to explore
-the codebase.** The graph is faster, cheaper (fewer tokens), and gives
-you structural context (callers, dependents, test coverage) that file
-scanning cannot.
+**When the `code-review-graph` MCP server is connected, prefer its tools over Grep/Glob/Read for
+exploring the codebase**: it is faster and gives callers, dependents and test coverage. The server is
+optional and often unavailable (it times out on cold start). When it isn't connected, use
+Grep/Glob/Read directly; don't wait for it or retry it.
 
 ### When to use graph tools FIRST
 
@@ -1048,4 +1047,11 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   separate pages or menu items.
 - `GET /users/activity` also takes `from`/`to` (PKT dates) and `type` (`signins` | `problems` | `changes`), via pure `activityWhere` (tested). On desktop only the list under each tab scrolls.
 - The account transactions use `{ timeout: 20000 }`: the 5 s default hit P2028 over the public DB proxy.
+- **Leaving a job suspends the login (2026-12-22):** terminate, deactivate and an edit to `inactive` all go through `endEmployment`
+  (`employees/employee.controller.ts`): employee row, login and activity row change in one transaction, then sockets drop. It uses the
+  same rank rules (`employmentEndError`), so an Admin can't end a peer's employment and nobody ends their own. A rehire does not
+  switch the login back on (Users & access does). A pending account whose employee has left can't be approved.
+- **Online now (2026-12-22, client voice note):** `GET /users/online` (Manager+, branch-scoped) returns the ids of staff whose app
+  holds an open socket (`onlineUserIds` in `socket.ts`); nothing is stored. `AuthContext` opens the socket for every signed-in
+  user so any page counts. Closed app or no internet = offline, even without a logout. Users & access polls it every 60 s.
 - Not built: device registration, authenticator codes, owner alerts, the 30-day auto-suspend.

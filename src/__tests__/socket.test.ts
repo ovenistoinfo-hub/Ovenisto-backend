@@ -1,5 +1,18 @@
 import { describe, it, expect } from 'vitest';
-import { resolveEventRooms, riderRoom } from '../socket.js';
+import { onlineUserIds, resolveEventRooms, riderRoom } from '../socket.js';
+
+describe('onlineUserIds', () => {
+  const sockets = [
+    { userId: 'a', outletId: 'o1' }, { userId: 'a', outletId: 'o1' }, // two tabs
+    { userId: 'b', outletId: 'o2' }, { userId: 'sa', outletId: null }, {},
+  ];
+  it('counts each person once, every branch for a Super Admin', () => {
+    expect(onlineUserIds(sockets, null)).toEqual(['a', 'b', 'sa']);
+  });
+  it('shows a branch only its own staff', () => {
+    expect(onlineUserIds(sockets, 'o1')).toEqual(['a']);
+  });
+});
 
 describe('resolveEventRooms', () => {
   it('two distinct outlets → both rooms + super-admin', () => {

@@ -13,7 +13,7 @@ import type { CreateUserInput, UpdateUserInput, UserQueryInput } from '../auth/a
 import { UserRole } from '@prisma/client';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { userAccessError } from './user.access.js';
-import { getIO } from '../../socket.js';
+import { getIO, onlineUserIds } from '../../socket.js';
 import { accountChangeSummary, approvalDecisionError, approvalNeeded } from './user.approval.js';
 import { activityWhere, logActivity } from './user.activity.js';
 
@@ -56,7 +56,7 @@ function toPrismaRole(role: string): UserRole {
 }
 
 // Map Prisma enum to frontend string
-function toFrontendRole(role: string): string {
+export function toFrontendRole(role: string): string {
   const map: Record<string, string> = {
     SUPER_ADMIN: 'Super Admin',
     ADMIN: 'Admin',
@@ -142,6 +142,16 @@ export const getUsers = asyncHandler(async (req: Request, res: Response) => {
 
   const mappedUsers = users.map(mapUser);
   res.json(ApiResponse.paginated(mappedUsers, page, limit, total));
+});
+
+/**
+ * GET /api/users/online
+ * Ids of the staff whose app is connected right now. Read from the open sockets, never stored.
+ * shortcut: sees only this process's sockets, use io.fetchSockets() with an adapter if the backend ever runs on several instances.
+ */
+export const getOnlineUsers = asyncHandler(async (req: Request, res: Response) => {
+  const sockets = [...(getIO()?.sockets.sockets.values() ?? [])].map((s) => s.data);
+  res.json(ApiResponse.success(onlineUserIds(sockets, resolveOutletScope(req))));
 });
 
 /**
@@ -524,7 +534,7 @@ export const listApprovals = asyncHandler(async (req: Request, res: Response) =>
   ]);
   const targetIds = [...new Set(rows.map((r) => r.targetUserId))];
   const [linked, targets] = await Promise.all([
-    prisma.employee.findMany({ where: { userId: { in: targetIds } }, select: { userId: true } }),
+    prisma.employee.findMany({ where: { userId: { in: targetIds }, status: 'active' }, select: { userId: true } }),
     prisma.user.findMany({ where: { id: { in: targetIds } }, select: { id: true, role: true, status: true, email: true } }),
   ]);
   const linkedSet = new Set(linked.map((e) => e.userId));
@@ -554,7 +564,7 @@ export const decideApproval = asyncHandler(async (req: Request, res: Response) =
   if (!request) throw ApiError.notFound('Request not found');
   const target = await prisma.user.findUnique({ where: { id: request.targetUserId } });
   if (!target) throw ApiError.notFound('Account not found');
-  const employeeLinked = (await prisma.employee.count({ where: { userId: target.id } })) > 0;
+  const employeeLinked = (await prisma.employee.count({ where: { userId: target.id, status: 'active' } })) > 0;
 
   const denied = approvalDecisionError({
     decision,

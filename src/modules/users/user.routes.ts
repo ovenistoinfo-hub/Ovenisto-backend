@@ -7,6 +7,7 @@
  * Accounts are never deleted: suspend with PUT { status: 'inactive' }.
  * GET    /api/users/approvals              - Account approval requests (Super Admin all, Admin/Manager own branch)
  * POST   /api/users/approvals/:id/decide   - Approve or reject (Super Admin; Admin own branch)
+ * GET    /api/users/online                 - Ids of staff whose app is open now (Manager+; own branch)
  * GET    /api/users/activity               - Account activity log (Super Admin, Admin)
  */
 
@@ -23,6 +24,7 @@ import {
   updateUser,
   getUnlinkedEmployees,
   getStaffPicker,
+  getOnlineUsers,
   listApprovals,
   decideApproval,
   listActivity,
@@ -50,6 +52,7 @@ router.get('/unlinked-employees', authorize(['Super Admin', 'Admin', 'Manager'])
 router.get('/', authorize(['Super Admin', 'Admin', 'Manager']), validateRequest({ query: userQuerySchema }), getUsers);
 router.post('/', authorize(['Super Admin', 'Admin', 'Manager']), validateRequest({ body: createUserSchema }), createUser);
 
+router.get('/online', authorize(['Super Admin', 'Admin', 'Manager']), getOnlineUsers);
 // Registered before /:id so "approvals" and "activity" are never read as an id.
 router.get('/approvals', authorize(['Super Admin', 'Admin', 'Manager']), listApprovals);
 router.post('/approvals/:id/decide', authorize(['Super Admin', 'Admin']), validateRequest({ body: decideSchema }), decideApproval);

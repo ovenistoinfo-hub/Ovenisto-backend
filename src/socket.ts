@@ -21,6 +21,16 @@ export function getIO(): SocketServer | null {
   return ioRef;
 }
 
+/**
+ * Who has the app open right now: one id per signed-in person, however many tabs or devices.
+ * `scope` null = every branch (Super Admin); otherwise only that branch's staff.
+ */
+export function onlineUserIds(sockets: { userId?: string; outletId?: string | null }[], scope: string | null): string[] {
+  const ids = new Set<string>();
+  for (const s of sockets) if (s.userId && (!scope || s.outletId === scope)) ids.add(s.userId);
+  return [...ids];
+}
+
 export type OrderEventType = 'order:created' | 'order:updated' | 'order:deleted';
 
 /**
