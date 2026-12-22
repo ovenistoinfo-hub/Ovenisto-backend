@@ -87,6 +87,7 @@ model User {
   avatar         String?
   status         String    @default("active") @db.VarChar(20)
   lastLogin      DateTime?
+  lastSeenAt     DateTime  @default(now()) // last signed-in request (hourly at most); 30 days without one suspends the account
   createdAt      DateTime  @default(now())
   pinHash        String?   @db.VarChar(255) // bcrypt hash of a 4-digit PIN; Super Admin/Admin/Manager/Floor Manager only
 

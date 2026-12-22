@@ -13,6 +13,7 @@ import type { CreateUserInput, UpdateUserInput, UserQueryInput } from '../auth/a
 import { UserRole } from '@prisma/client';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { userAccessError } from './user.access.js';
+import { suspendUnusedAccounts } from './user.unused.js';
 import { getIO, onlineUserIds } from '../../socket.js';
 import { accountChangeSummary, approvalDecisionError, approvalNeeded } from './user.approval.js';
 import { activityWhere, logActivity } from './user.activity.js';
@@ -90,6 +91,8 @@ function mapUser(user: any) {
 export const getUsers = asyncHandler(async (req: Request, res: Response) => {
   const { page, limit, search, role, status, outletId } = req.query as unknown as UserQueryInput;
   const skip = (page - 1) * limit;
+
+  await suspendUnusedAccounts();
 
   const where: any = {};
 
@@ -286,6 +289,7 @@ export const createUser = asyncHandler(async (req: Request, res: Response) => {
         outletId: input.outletId ?? null,
         avatar: input.avatar ?? null,
         status: needsApproval ? 'pending' : input.status ?? 'active',
+        lastSeenAt: new Date(), // a reused rejected account starts a fresh 30-day unused clock
     };
     const created = await (existing
       ? tx.user.updateMany({ where: { id: existing.id, status: 'rejected' }, data: fields }).then(async (r) => {
@@ -419,6 +423,7 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   if (input.outletId !== undefined) updateData.outletId = input.outletId;
   if (input.avatar !== undefined) updateData.avatar = input.avatar;
   if (input.status !== undefined && request !== 'reactivate') updateData.status = input.status;
+  if (updateData.status === 'active' && reactivate) updateData.lastSeenAt = new Date(); // restarts the 30-day unused clock
 
   // Hash new password if provided
   if (input.password) {
@@ -585,13 +590,13 @@ export const decideApproval = asyncHandler(async (req: Request, res: Response) =
 
     let user = target;
     if (request.type === 'new_account') {
-      user = await tx.user.update({ where: { id: target.id }, data: { status: approve ? 'active' : 'rejected' } });
+      user = await tx.user.update({ where: { id: target.id }, data: { status: approve ? 'active' : 'rejected', lastSeenAt: new Date() } });
       // A rejected account frees its employee record so a correct account can be requested.
       if (!approve) await tx.employee.updateMany({ where: { userId: target.id }, data: { userId: null } });
     } else if (approve && request.type === 'role_change' && request.newRole) {
       user = await tx.user.update({ where: { id: target.id }, data: { role: toPrismaRole(request.newRole) } });
     } else if (approve && request.type === 'reactivate') {
-      user = await tx.user.update({ where: { id: target.id }, data: { status: 'active' } });
+      user = await tx.user.update({ where: { id: target.id }, data: { status: 'active', lastSeenAt: new Date() } });
     }
 
     const what = request.type === 'role_change'

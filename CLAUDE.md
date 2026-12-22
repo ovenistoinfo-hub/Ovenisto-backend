@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 46 `*.test.ts` files (673 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 47 `*.test.ts` files (675 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1031,7 +1031,7 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - Nobody changes their own account through `/users/:id` (name and password are on Profile).
 - Accounts are never deleted (no `DELETE /users/:id`). Suspend = `status: inactive`, which also drops open sockets and applies at once.
 - Backend rule: `modules/users/user.access.ts`; staff mirror: `src/lib/userRank.ts`. Keep them in step.
-- `lastLogin` is written only at sign-in, not on token refresh: never use it to auto-suspend unused accounts.
+- `lastLogin` is written only at sign-in, not on token refresh: never use it to judge whether an account is in use (that is `lastSeenAt`).
 - **Account approval (owner's rule, 2026-12-22; differs from the client PDF):** the Super Admin owns the chain and a
   branch Admin owns their branch, so their changes apply at once (still rank-limited: an Admin can't make an Admin).
   A Manager's new account becomes an `AccountApproval` row (`account_approvals`, pushed to staging 2026-12-21). A new account is saved `status: 'pending'` and login refuses it;
@@ -1054,4 +1054,8 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Online now (2026-12-22, client voice note):** `GET /users/online` (Manager+, branch-scoped) returns the ids of staff whose app
   holds an open socket (`onlineUserIds` in `socket.ts`); nothing is stored. `AuthContext` opens the socket for every signed-in
   user so any page counts. Closed app or no internet = offline, even without a logout. Users & access polls it every 60 s.
-- Not built: device registration, authenticator codes, owner alerts, the 30-day auto-suspend.
+- **Unused accounts (2026-12-22, client PDF):** an account with no signed-in request for 30 days is suspended (`users/user.unused.ts`).
+  No timer: checked at sign-in and when `GET /users` loads. The clock is `User.lastSeenAt` (default now, so a deploy gives everyone a
+  fresh 30 days); `authenticate` moves it at most once an hour. Anything that sets `status: 'active'` must also reset it. Super Admin
+  is exempt. The staff login page shows the server's own reason (suspended, waiting for approval, unused).
+- Not built: device registration, authenticator codes, owner alerts.

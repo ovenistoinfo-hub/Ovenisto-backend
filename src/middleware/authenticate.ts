@@ -27,6 +27,8 @@ const ROLE_MAP: Record<string, string> = {
   CUSTOMER_SCREEN: 'Customer Screen',
 };
 
+const SEEN_EVERY_MS = 60 * 60 * 1000;
+
 // Extend Express Request type to include user
 declare global {
   namespace Express {
@@ -84,6 +86,7 @@ export const authenticate = async (
         role: true,
         outletId: true,
         status: true,
+        lastSeenAt: true,
       },
     });
 
@@ -93,6 +96,12 @@ export const authenticate = async (
 
     if (user.status !== 'active') {
       throw ApiError.unauthorized('Account is deactivated');
+    }
+
+    // Keeps the 30-day unused rule off anyone who uses the app without signing in again. At most one write an hour,
+    // not awaited: a failed write must not fail the request.
+    if (Date.now() - user.lastSeenAt.getTime() > SEEN_EVERY_MS) {
+      prisma.user.update({ where: { id: user.id }, data: { lastSeenAt: new Date() } }).catch((err) => console.error('lastSeenAt', err));
     }
 
     // Attach user to request (map Prisma enum role to frontend string)

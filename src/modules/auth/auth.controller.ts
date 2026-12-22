@@ -13,6 +13,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import type { JwtPayload } from '../../types/index.js';
 import { logActivity } from '../users/user.activity.js';
+import { suspendUnusedAccounts, UNUSED_DAYS } from '../users/user.unused.js';
 import type { LoginInput, UpdateProfileInput, ChangePasswordInput, SetPinInput } from './auth.schema.js';
 
 // Helper: map Prisma UserRole enum to frontend-friendly string
@@ -83,6 +84,10 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
       : 'Account is deactivated. Contact your administrator.');
   }
 
+  if (await suspendUnusedAccounts(user.id)) {
+    throw ApiError.unauthorized(`This account was suspended because it was not used for ${UNUSED_DAYS} days. Ask an Admin to reactivate it.`);
+  }
+
   // Generate tokens
   const role = mapRole(user.role);
   const accessToken = generateAccessToken(user.id, user.email, role, user.outletId);
@@ -90,7 +95,7 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
 
   // Update last login, and log the sign-in with it
   await prisma.$transaction([
-    prisma.user.update({ where: { id: user.id }, data: { lastLogin: new Date() } }),
+    prisma.user.update({ where: { id: user.id }, data: { lastLogin: new Date(), lastSeenAt: new Date() } }),
     logActivity(prisma, {
       outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login',
       targetUserId: user.id, targetName: user.name, summary: 'Signed in',
