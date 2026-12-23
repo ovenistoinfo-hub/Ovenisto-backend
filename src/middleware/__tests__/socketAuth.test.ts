@@ -16,6 +16,9 @@ vi.mock('../../config/database.js', () => ({
     user: {
       findUnique: vi.fn(),
     },
+    branchNetwork: {
+      findUnique: vi.fn(),
+    },
   },
 }));
 
@@ -27,6 +30,8 @@ describe('socketAuth middleware', () => {
     vi.restoreAllMocks();
     mockSocket = {
       handshake: {
+        headers: {},
+        address: '2.2.2.2',
         auth: {
           token: 'mock-token',
         },
@@ -126,6 +131,17 @@ describe('socketAuth middleware', () => {
     });
     expect(mockSocket.join).toHaveBeenCalledWith('outlet:out-123');
     expect(mockSocket.join).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a user who is off the branch Wi-Fi', async () => {
+    vi.mocked(jwt.verify).mockReturnValue({ userId: 'u4' } as any);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ id: 'u4', role: 'CASHIER', outletId: 'out-wifi', status: 'active' } as any);
+    vi.mocked(prisma.branchNetwork.findUnique).mockResolvedValue({ enabled: true, ip: '1.1.1.1' } as any);
+
+    await socketAuth(mockSocket as unknown as Socket, mockNext);
+
+    expect(mockNext.mock.calls[0][0].code).toBe('OFF_BRANCH_NETWORK');
+    expect(mockSocket.join).not.toHaveBeenCalled();
   });
 
   it('authenticates user with no outletId, maps role, joins only its own user room', async () => {

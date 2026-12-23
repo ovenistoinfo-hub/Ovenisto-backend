@@ -18,12 +18,14 @@ export const errorHandler: ErrorRequestHandler = (
   let statusCode = 500;
   let message = 'Internal server error';
   let errors: Array<{ field: string; message: string }> | undefined;
+  let code: string | undefined;
 
   // Handle ApiError
   if (err instanceof ApiError) {
     statusCode = err.statusCode;
     message = err.message;
     errors = err.errors;
+    code = err.code;
   }
   // A body the JSON parser refused (bad JSON, too large) is the caller's mistake, not ours.
   else if (typeof (err as { type?: unknown }).type === 'string' && (err as { status?: number }).status! < 500) {
@@ -61,5 +63,5 @@ export const errorHandler: ErrorRequestHandler = (
   }
 
   // Send response
-  res.status(statusCode).json(ApiResponse.error(message, errors));
+  res.status(statusCode).json(ApiResponse.error(message, errors, code));
 };

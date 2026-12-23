@@ -53,10 +53,28 @@ model Outlet {
   ingredients      Ingredient[]
   outletIngredientSuppliers OutletIngredientSupplier[]
   cashSettlements  CashSettlement[]
+  network          BranchNetwork?
 
   dueToMain Decimal @default(0) @db.Decimal(10, 2)
 
   @@map("outlets")
+}
+
+/// Staff may use the app only from the branch's own internet connection. No row = the rule is off.
+/// Its own table because GET /settings is public and GET /outlets is open to every role.
+model BranchNetwork {
+  outletId   String    @id
+  enabled    Boolean   @default(false)
+  /// The branch's current public address (IPv6 as its /64), kept fresh by the branch computer.
+  ip         String?   @db.VarChar(50)
+  ipSeenAt   DateTime?
+  /// SHA-256 of the secret the branch computer keeps.
+  deviceHash String?   @unique @db.VarChar(64)
+  deviceName String?   @db.VarChar(100)
+
+  outlet Outlet @relation(fields: [outletId], references: [id], onDelete: Cascade)
+
+  @@map("branch_networks")
 }
 
 enum UserRole {

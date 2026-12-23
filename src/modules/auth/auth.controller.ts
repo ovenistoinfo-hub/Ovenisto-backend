@@ -15,6 +15,8 @@ import type { JwtPayload } from '../../types/index.js';
 import { logActivity } from '../users/user.activity.js';
 import { suspendUnusedAccounts, UNUSED_DAYS } from '../users/user.unused.js';
 import type { Prisma } from '@prisma/client';
+import { callerAddress } from '../network/network.rules.js';
+import { isOffNetwork, offNetworkError } from '../network/network.service.js';
 import {
   clearTwoFactor, hashBackupCode, matchTotp, needsTwoFactor, newBackupCodes, newSecret, otpauthUrl, readChallenge,
   sealSecret, signChallenge, useCode,
@@ -93,6 +95,14 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
 
   if (await suspendUnusedAccounts(user.id)) {
     throw ApiError.unauthorized(`This account was suspended because it was not used for ${UNUSED_DAYS} days. Ask an Admin to reactivate it.`);
+  }
+
+  if (await isOffNetwork({ role: mapRole(user.role), outletId: user.outletId }, callerAddress(req.headers, req.ip))) {
+    await logActivity(prisma, {
+      outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login_blocked',
+      targetUserId: user.id, targetName: user.name, summary: 'Sign-in refused: not on the branch Wi-Fi',
+    });
+    throw offNetworkError();
   }
 
   if (needsTwoFactor(user.role)) {

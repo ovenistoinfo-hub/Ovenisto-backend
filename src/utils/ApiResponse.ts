@@ -9,6 +9,7 @@ export interface ApiResponseData<T = unknown> {
   message?: string;
   error?: string;
   errors?: Array<{ field: string; message: string }>;
+  code?: string;
   meta?: {
     page?: number;
     limit?: number;
@@ -55,12 +56,14 @@ export class ApiResponse {
    */
   static error(
     message: string,
-    errors?: Array<{ field: string; message: string }>
+    errors?: Array<{ field: string; message: string }>,
+    code?: string
   ): ApiResponseData {
     return {
       success: false,
       error: message,
       errors,
+      code,
     };
   }
 

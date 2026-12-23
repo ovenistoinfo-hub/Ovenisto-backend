@@ -47,6 +47,8 @@ const loginLimiter = rateLimit({
   windowMs: 15 * 60_000,
   limit: 5,
   skipSuccessfulRequests: true,
+  // 403 = right password, wrong Wi-Fi: it must not lock staff out for 15 minutes.
+  requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.statusCode === 403,
   standardHeaders: true,
   legacyHeaders: false,
   keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${String(req.body?.email ?? '').trim().toLowerCase()}`,

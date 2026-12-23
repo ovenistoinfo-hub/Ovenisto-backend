@@ -18,6 +18,8 @@ import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import type { JwtPayload } from '../types/index.js';
 import { riderRoom } from '../socket.js';
+import { callerAddress } from '../modules/network/network.rules.js';
+import { isOffNetwork, offNetworkError } from '../modules/network/network.service.js';
 
 // Same mapping as authenticate.ts — room logic must compare against the same
 // role strings the rest of the app uses ('Super Admin', not 'SUPER_ADMIN').
@@ -61,6 +63,9 @@ export async function socketAuth(
     if (user.status !== 'active') return next(new Error('Account is deactivated'));
 
     const role = ROLE_MAP[user.role] || user.role;
+    if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(socket.handshake.headers, socket.handshake.address), token)) {
+      return next(offNetworkError());
+    }
     socket.data = { userId: user.id, role, outletId: user.outletId };
     socket.join(`user:${user.id}`); // lets a suspension drop this person's open connections
 

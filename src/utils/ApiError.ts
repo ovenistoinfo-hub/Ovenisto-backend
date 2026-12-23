@@ -7,17 +7,21 @@ export class ApiError extends Error {
   public readonly statusCode: number;
   public readonly isOperational: boolean;
   public readonly errors?: Array<{ field: string; message: string }>;
+  /** For the few errors a client must tell apart from others with the same status. */
+  public readonly code?: string;
 
   constructor(
     message: string,
     statusCode = 500,
     isOperational = true,
-    errors?: Array<{ field: string; message: string }>
+    errors?: Array<{ field: string; message: string }>,
+    code?: string
   ) {
     super(message);
     this.statusCode = statusCode;
     this.isOperational = isOperational;
     this.errors = errors;
+    this.code = code;
 
     // Maintains proper stack trace for where error was thrown
     Error.captureStackTrace(this, this.constructor);

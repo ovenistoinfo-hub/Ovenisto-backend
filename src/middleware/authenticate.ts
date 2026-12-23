@@ -9,6 +9,8 @@ import { ApiError } from '../utils/ApiError.js';
 import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import type { JwtPayload } from '../types/index.js';
+import { callerAddress } from '../modules/network/network.rules.js';
+import { isOffNetwork, offNetworkError } from '../modules/network/network.service.js';
 
 // Map Prisma UserRole enum to frontend-friendly string
 const ROLE_MAP: Record<string, string> = {
@@ -98,6 +100,11 @@ export const authenticate = async (
       throw ApiError.unauthorized('Account is deactivated');
     }
 
+    const role = ROLE_MAP[user.role] || user.role;
+    if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token)) {
+      throw offNetworkError();
+    }
+
     // Keeps the 30-day unused rule off anyone who uses the app without signing in again. At most one write an hour,
     // not awaited: a failed write must not fail the request.
     if (Date.now() - user.lastSeenAt.getTime() > SEEN_EVERY_MS) {
@@ -109,7 +116,7 @@ export const authenticate = async (
       id: user.id,
       name: user.name,
       email: user.email,
-      role: ROLE_MAP[user.role] || user.role,
+      role,
       outletId: user.outletId,
     };
 
@@ -154,11 +161,16 @@ export const optionalAuth = async (
       });
 
       if (user && user.status === 'active') {
+        const role = ROLE_MAP[user.role] || user.role;
+        // An error, not "no user": a dropped user reads as an expired session and signs the person out.
+        if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token)) {
+          return next(offNetworkError());
+        }
         req.user = {
           id: user.id,
           name: user.name,
           email: user.email,
-          role: ROLE_MAP[user.role] || user.role,
+          role,
           outletId: user.outletId,
         };
       }
