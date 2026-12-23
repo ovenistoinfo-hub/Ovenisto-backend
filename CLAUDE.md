@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 49 `*.test.ts` files (694 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 50 `*.test.ts` files (699 tests, 2026-12-22)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1075,7 +1075,7 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - Staff side: one `AlertsWatcher` in `App.tsx` (so POS counts too) refreshes on socket events and every 120 s while the tab is visible, then shows one toast and one
   beep per refresh. New = an alert key this browser has not shown this user (`ovenisto_alerts_seen_<userId>`), never a timestamp. The first load after sign-in is
   silent. Website bookings keep the sound of `WebsiteReservationsWatcher`. `AlertsBell` sits in three headers: AppHeader, Dashboard, Order Monitor.
-- Not built: device registration, alerts by email or WhatsApp, a daily summary, "unusual discount" alerts (the client must set the limit).
+- Not built: device registration, alerts by email or WhatsApp, a daily summary.
 
 ## Dashboard "Compare Months" section (2026-12-22, owner)
 - Built instead of the client PDF's separate "Business overview" page: `components/dashboard/PeriodComparison.tsx`, group Sales & Revenue, same `reports` gate as Net Profit.
