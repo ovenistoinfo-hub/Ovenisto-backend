@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 51 `*.test.ts` files (708 tests, 2026-12-23)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 51 `*.test.ts` files (710 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1078,11 +1078,14 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Branch Wi-Fi rule (2026-12-23, client):** staff can use the app only from the branch's own internet. Settings → Branch Wi-Fi (Admin own branch, Super Admin any;
   permission `branch-network`), table `BranchNetwork`, no row = off. One "branch computer" keeps a secret in its browser and reports its public address (on load, on
   `online`, every 4 minutes, signed out too), so no static IP is needed. Super Admin, Admin and Rider are exempt. Backend `modules/network` (rules tested).
-  - Checked in `login`, `authenticate`, `optionalAuth` and `socketAuth`. The answer is **403 with `code: 'OFF_BRANCH_NETWORK'`**, never 401: the staff app keeps the session and
-    `BranchNetworkGuard` covers the screen until the person is back. Offline orders stay pending on it.
+  - **Away from the branch, staff can still sign in, but only for their own schedule and leave (owner, 2026-12-24).** The list is `openAnywhere` in
+    `network.rules.ts` (tested); `authenticate` / `optionalAuth` answer everything else with **403 `code: 'OFF_BRANCH_NETWORK'`** (never 401, which would sign the person out), and
+    `socketAuth` refuses the socket. So a new route is shut until it is added there. `req.user.offNetwork` marks such a request: a Manager then gets only their own leave, not the team's.
+  - Staff app: `login` and `/auth/me` return `offNetwork`, kept on `user`. `hasPermission` is then true only for `my-portal` (menu, shortcuts, watchers); `ProtectedRoute` asks `roleCan` instead, so POS
+    stays mounted under the `BranchNetworkGuard` cover and keeps its cart. My shift shows only Schedule and Leaves. The app reopens by itself within 15 s of being back. Offline orders stay pending.
   - A session keeps working for 5 minutes after its last request from the branch (per token, in memory). A new sign-in gets no grace. The rule is cached 15 s per branch.
-  - **The caller's address is `X-Real-IP` (`callerAddress`), not `req.ip`:** on Railway `req.ip` is a proxy that changes between requests (seen on staging 2026-12-23), so every
-    limiter keyed on `req.ip` counts loosely.
+  - **The caller's address is `X-Real-IP` (`callerAddress`), not `req.ip`:** on Railway `req.ip` is a proxy that changes between requests (seen on staging 2026-12-23), so a
+    limiter keyed on `req.ip` counts loosely. The staff sign-in limiter uses `callerAddress` (2026-12-24); the website limiters still use `req.ip`.
 - Not built: device registration, sign-in only during a shift, alerts by email or WhatsApp. The daily summary is skipped (owner, 2026-12-23).
 
 ## Dashboard "Compare Months" section (2026-12-22, owner)

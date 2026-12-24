@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { callerAddress, networkKey, ruleApplies, GRACE_MS } from '../network.rules.js';
+import { callerAddress, networkKey, openAnywhere, ruleApplies, GRACE_MS } from '../network.rules.js';
 
 const findUnique = vi.hoisted(() => vi.fn());
 vi.mock('../../../config/database.js', () => ({ prisma: { branchNetwork: { findUnique } } }));
@@ -30,6 +30,24 @@ it('ruleApplies never blocks Super Admin, Admin, Rider or a person without a bra
   expect(ruleApplies('Cashier', null, on)).toBe(false);
   expect(ruleApplies('Cashier', 'b', { ...on, enabled: false })).toBe(false);
   expect(ruleApplies('Cashier', 'b', null)).toBe(false);
+});
+
+describe('openAnywhere', () => {
+  it("opens a person's own schedule and leave", () => {
+    for (const r of ['GET /api/auth/me', 'POST /api/auth/logout', 'GET /api/staff-schedules/my?week=2026-12-21', 'GET /api/leave-requests',
+      'POST /api/leave-requests', 'DELETE /api/leave-requests/abc', 'GET /api/leave-requests/my-balance', 'GET /api/employees/me', 'GET /api/settings']) {
+      const [method, url] = r.split(' ');
+      expect(openAnywhere(method, url), r).toBe(true);
+    }
+  });
+  it('keeps everything else shut, including its neighbours', () => {
+    for (const r of ['GET /api/orders', 'POST /api/orders', 'GET /api/staff-schedules', 'POST /api/staff-schedules', 'GET /api/leave-requests/balances',
+      'PUT /api/leave-requests/abc/review', 'GET /api/employees', 'PUT /api/auth/me', 'GET /api/settings/mine', 'PUT /api/settings',
+      'POST /api/attendance/clock-in', 'GET /api/orders?x=/leave-requests', 'GET /api/orders/../leave-requests', 'DELETE /api/leave-requests']) {
+      const [method, url] = r.split(' ');
+      expect(openAnywhere(method, url), r).toBe(false);
+    }
+  });
 });
 
 describe('isOffNetwork', () => {

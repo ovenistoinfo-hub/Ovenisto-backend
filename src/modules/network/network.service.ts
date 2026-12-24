@@ -27,7 +27,7 @@ async function branchRule(outletId: string): Promise<NetworkRule | null> {
 const lastOk = new Map<string, number>();
 const sessionKey = (token: string) => token.slice(-43);
 
-/** True when this request must be refused. Pass `token` for a signed-in session; a new sign-in gets no grace. */
+/** True when the caller is away from the branch, so only `openAnywhere` routes may answer. Pass `token` for a signed-in session; a new sign-in gets no grace. */
 export async function isOffNetwork(who: { role: string; outletId?: string | null }, address: string | null, token?: string): Promise<boolean> {
   if (!who.outletId || !ruleApplies(who.role, who.outletId, { enabled: true, ip: null })) return false;
   const rule = await branchRule(who.outletId);
@@ -84,7 +84,7 @@ export async function setEnabled(outletId: string, enabled: boolean, actor: Acto
     prisma.branchNetwork.update({ where: { outletId }, data: { enabled } }),
     logActivity(prisma, {
       outletId, actorId: actor.id, actorName: actor.name, action: 'network_rule',
-      summary: enabled ? 'Staff can sign in only on the branch Wi-Fi' : 'Staff can sign in from anywhere',
+      summary: enabled ? 'Staff can work only on the branch Wi-Fi' : 'Staff can work from anywhere',
     }),
   ]);
   rules.delete(outletId);

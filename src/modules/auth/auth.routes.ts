@@ -24,6 +24,7 @@ import {
   refreshTokenSchema,
   setPinSchema,
 } from './auth.schema.js';
+import { callerAddress } from '../network/network.rules.js';
 import { readChallenge } from './auth.twofactor.js';
 import {
   login,
@@ -40,18 +41,15 @@ import {
 const router = Router();
 
 // Public routes
-// Wrong passwords only: 5 per 15 minutes for one email from one address (staging lets about double
-// through, see the 2026-12-13 QA report). A whole restaurant shares one
-// address, so the email is part of the key and a correct login never counts.
+// Wrong passwords only: 5 per 15 minutes for one email from one address. A whole restaurant shares one address, so
+// the email is part of the key and a correct login never counts. callerAddress, not req.ip: on Railway that rotates.
 const loginLimiter = rateLimit({
   windowMs: 15 * 60_000,
   limit: 5,
   skipSuccessfulRequests: true,
-  // 403 = right password, wrong Wi-Fi: it must not lock staff out for 15 minutes.
-  requestWasSuccessful: (_req, res) => res.statusCode < 400 || res.statusCode === 403,
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req) => `${ipKeyGenerator(req.ip ?? '')}|${String(req.body?.email ?? '').trim().toLowerCase()}`,
+  keyGenerator: (req) => `${callerAddress(req.headers, req.ip)}|${String(req.body?.email ?? '').trim().toLowerCase()}`,
   message: { success: false, error: 'Too many failed sign-in attempts. Please wait 15 minutes and try again.' },
 });
 router.post('/login', loginLimiter, validateRequest({ body: loginSchema }), login);

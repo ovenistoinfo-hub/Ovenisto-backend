@@ -16,7 +16,7 @@ import { logActivity } from '../users/user.activity.js';
 import { suspendUnusedAccounts, UNUSED_DAYS } from '../users/user.unused.js';
 import type { Prisma } from '@prisma/client';
 import { callerAddress } from '../network/network.rules.js';
-import { isOffNetwork, offNetworkError } from '../network/network.service.js';
+import { isOffNetwork } from '../network/network.service.js';
 import {
   clearTwoFactor, hashBackupCode, matchTotp, needsTwoFactor, newBackupCodes, newSecret, otpauthUrl, readChallenge,
   sealSecret, signChallenge, useCode,
@@ -97,14 +97,6 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized(`This account was suspended because it was not used for ${UNUSED_DAYS} days. Ask an Admin to reactivate it.`);
   }
 
-  if (await isOffNetwork({ role: mapRole(user.role), outletId: user.outletId }, callerAddress(req.headers, req.ip))) {
-    await logActivity(prisma, {
-      outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'login_blocked',
-      targetUserId: user.id, targetName: user.name, summary: 'Sign-in refused: not on the branch Wi-Fi',
-    });
-    throw offNetworkError();
-  }
-
   if (needsTwoFactor(user.role)) {
     const enrolled = await prisma.userTwoFactor.findUnique({ where: { userId: user.id }, select: { userId: true } });
     if (enrolled) {
@@ -118,7 +110,10 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     return;
   }
 
-  res.json(ApiResponse.success(await startSession(user), 'Login successful'));
+  // Away from the branch the sign-in works, but `authenticate` then opens only the person's own schedule and leave.
+  const offNetwork = await isOffNetwork({ role: mapRole(user.role), outletId: user.outletId }, callerAddress(req.headers, req.ip));
+  const session = await startSession(user, offNetwork ? 'Signed in away from the branch Wi-Fi (schedule and leave only)' : undefined);
+  res.json(ApiResponse.success({ ...session, user: { ...session.user, offNetwork } }, 'Login successful'));
 });
 
 type SessionUser = Prisma.UserGetPayload<{ include: { outlet: { select: { id: true; name: true; code: true } } } }>;
@@ -259,6 +254,7 @@ export const getMe = asyncHandler(async (req: Request, res: Response) => {
     ApiResponse.success({
       ...user,
       role: mapRole(user.role),
+      offNetwork: req.user!.offNetwork ?? false,
     })
   );
 });

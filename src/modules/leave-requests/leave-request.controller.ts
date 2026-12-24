@@ -80,7 +80,8 @@ export const updateBalance = asyncHandler(async (req: Request, res: Response) =>
 export const getLeaveRequests = asyncHandler(async (req: Request, res: Response) => {
   const { status, userId: filterUserId } = req.query as Record<string, string>;
   const role = req.user!.role;
-  const isAdmin = adminRoles.includes(role);
+  // Away from the branch a Manager sees only their own leave, not the team's.
+  const isAdmin = adminRoles.includes(role) && !req.user!.offNetwork;
 
   const where: Record<string, unknown> = {};
   if (!isAdmin) {

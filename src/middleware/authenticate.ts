@@ -9,7 +9,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import type { JwtPayload } from '../types/index.js';
-import { callerAddress } from '../modules/network/network.rules.js';
+import { callerAddress, openAnywhere } from '../modules/network/network.rules.js';
 import { isOffNetwork, offNetworkError } from '../modules/network/network.service.js';
 
 // Map Prisma UserRole enum to frontend-friendly string
@@ -41,6 +41,8 @@ declare global {
         email: string;
         role: string;
         outletId?: string | null;
+        /** Away from the branch Wi-Fi: only the person's own schedule and leave are open. */
+        offNetwork?: boolean;
       };
     }
   }
@@ -101,9 +103,8 @@ export const authenticate = async (
     }
 
     const role = ROLE_MAP[user.role] || user.role;
-    if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token)) {
-      throw offNetworkError();
-    }
+    const offNetwork = await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token);
+    if (offNetwork && !openAnywhere(req.method, req.originalUrl)) throw offNetworkError();
 
     // Keeps the 30-day unused rule off anyone who uses the app without signing in again. At most one write an hour,
     // not awaited: a failed write must not fail the request.
@@ -118,6 +119,7 @@ export const authenticate = async (
       email: user.email,
       role,
       outletId: user.outletId,
+      offNetwork,
     };
 
     next();
@@ -163,15 +165,15 @@ export const optionalAuth = async (
       if (user && user.status === 'active') {
         const role = ROLE_MAP[user.role] || user.role;
         // An error, not "no user": a dropped user reads as an expired session and signs the person out.
-        if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token)) {
-          return next(offNetworkError());
-        }
+        const offNetwork = await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token);
+        if (offNetwork && !openAnywhere(req.method, req.originalUrl)) return next(offNetworkError());
         req.user = {
           id: user.id,
           name: user.name,
           email: user.email,
           role,
           outletId: user.outletId,
+          offNetwork,
         };
       }
     } catch {
