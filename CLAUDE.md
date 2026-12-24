@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 52 `*.test.ts` files (714 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 53 `*.test.ts` files (717 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1103,3 +1103,12 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   refuses your own request, and removes an `absent` record inside the leave (it would cost a penalty). Only an Admin or Super Admin approves; the branch Admin gets the alert.
 - **Registers:** opening and closing amounts are checked, one open register per branch holds under simultaneous taps, and the second of two closings is refused. The sales totals at closing still come from the POS screen.
 - **Settlement:** the screen sends the total it shows; if it changed meanwhile the server answers 409 and clears nothing. History is limited to the caller's branch even with `staffId`.
+
+## Passwords (owner, 2026-12-24)
+- **Temporary password:** one an Admin sets (new account or edit) turns on `User.mustChangePassword`. Sign-in then answers `{ passwordStep, challenge }` with no tokens; `POST /auth/login/password` saves the
+  person's own password and goes on (an Admin still gets the authenticator step). Customer Screen accounts keep the given one. A client that doesn't send `setPassword: true` (the rider app) gets a 403 telling
+  the person to sign in once on the staff website.
+- **Forgotten password:** `POST /auth/forgot` emails a 6-digit code, `/auth/forgot/reset` takes it. Same signed challenge as the website reset (no table). The answer never tells whether the email has an account.
+- **Any password change ends every older session** (`passwordChangedAt` against the token's `iat`, checked in `authenticate`, `optionalAuth`, `socketAuth` and refresh). Profile's change returns new tokens for this device.
+- At least 8 characters: backend `auth.password.ts`, staff mirror `lib/password.ts`.
+- **Email goes through `utils/mail.ts`:** Resend's HTTPS API with `RESEND_API_KEY` + `MAIL_FROM`. Railway blocks SMTP below the Pro plan. Without them a hosted server answers 503. The website's reset uses it too.

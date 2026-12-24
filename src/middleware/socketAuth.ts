@@ -19,6 +19,7 @@ import { env } from '../config/env.js';
 import type { JwtPayload } from '../types/index.js';
 import { riderRoom } from '../socket.js';
 import { callerAddress } from '../modules/network/network.rules.js';
+import { issuedAfter } from '../modules/auth/auth.password.js';
 import { isOffNetwork, offNetworkError } from '../modules/network/network.service.js';
 
 // Same mapping as authenticate.ts — room logic must compare against the same
@@ -56,11 +57,12 @@ export async function socketAuth(
 
     const user = await prisma.user.findUnique({
       where: { id: decoded.userId },
-      select: { id: true, role: true, outletId: true, status: true },
+      select: { id: true, role: true, outletId: true, status: true, passwordChangedAt: true },
     });
 
     if (!user) return next(new Error('User not found'));
     if (user.status !== 'active') return next(new Error('Account is deactivated'));
+    if (!issuedAfter(decoded.iat, user.passwordChangedAt)) return next(new Error('Invalid or expired token'));
 
     const role = ROLE_MAP[user.role] || user.role;
     if (await isOffNetwork({ role, outletId: user.outletId }, callerAddress(socket.handshake.headers, socket.handshake.address), token)) {

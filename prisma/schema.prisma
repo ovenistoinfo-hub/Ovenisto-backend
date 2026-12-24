@@ -107,6 +107,8 @@ model User {
   lastLogin      DateTime?
   lastSeenAt     DateTime  @default(now()) // last signed-in request (hourly at most); 30 days without one suspends the account
   createdAt      DateTime  @default(now())
+  mustChangePassword Boolean   @default(false) // the password was given by an Admin: the next sign-in asks for a new one
+  passwordChangedAt  DateTime? // sessions from before this are over
   pinHash        String?   @db.VarChar(255) // bcrypt hash of a 4-digit PIN; Super Admin/Admin/Manager/Floor Manager only
 
   // Relations

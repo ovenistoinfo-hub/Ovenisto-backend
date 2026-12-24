@@ -5,6 +5,7 @@
 
 import type { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
+import { needsOwnPassword } from '../auth/auth.password.js';
 import { prisma } from '../../config/database.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -285,6 +286,8 @@ export const createUser = asyncHandler(async (req: Request, res: Response) => {
         name: input.name,
         email: input.email.toLowerCase(),
         passwordHash,
+        mustChangePassword: needsOwnPassword(input.role),
+        passwordChangedAt: null,
         phone: input.phone ?? null,
         role: toPrismaRole(input.role),
         branch: input.branch ?? null,
@@ -429,7 +432,10 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
 
   // Hash new password if provided
   if (input.password) {
+    // A temporary one again: it ends their sessions, and they choose their own at the next sign-in.
     updateData.passwordHash = await bcrypt.hash(input.password, 10);
+    updateData.mustChangePassword = needsOwnPassword(input.role ?? existing.role);
+    updateData.passwordChangedAt = new Date();
   }
 
   // Branch names only for the activity line.
@@ -500,7 +506,7 @@ export const updateUser = asyncHandler(async (req: Request, res: Response) => {
   }, TX_OPTIONS);
 
   // Suspending signs the person out at once: HTTP calls already re-check status, this drops open sockets.
-  if (updateData.status === 'inactive') getIO()?.in(`user:${id}`).disconnectSockets(true);
+  if (updateData.status === 'inactive' || input.password) getIO()?.in(`user:${id}`).disconnectSockets(true);
 
   // Sync DeliveryRider profile: create if role became Rider, update name/phone if already Rider
   const newRole = updateData.role ?? existing.role;

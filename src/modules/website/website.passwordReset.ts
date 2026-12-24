@@ -8,12 +8,12 @@
  */
 import crypto from 'crypto';
 import type { Request, Response } from 'express';
-import nodemailer, { type Transporter } from 'nodemailer';
 import { getAuth } from 'firebase-admin/auth';
 import { env } from '../../config/env.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import { mailReady, sendResetCode } from '../../utils/mail.js';
 import { getFirebaseApp } from '../notifications/push.service.js';
 
 export const RESET_CODE_TTL_MS = 10 * 60 * 1000;
@@ -60,38 +60,6 @@ export function checkChallenge(secret: string, challenge: string, code: string, 
 const secret = () => `${env.JWT_SECRET}:website-password-reset`;
 const normEmail = (raw: unknown) => String(raw ?? '').trim().toLowerCase();
 
-let transporter: Transporter | null | undefined;
-/** SMTP from env (SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, optional MAIL_FROM); null when not set up. */
-function mailer(): Transporter | null {
-  if (transporter !== undefined) return transporter;
-  const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS } = process.env;
-  const port = Number(SMTP_PORT) || 587;
-  transporter = SMTP_HOST && SMTP_USER && SMTP_PASS
-    ? nodemailer.createTransport({ host: SMTP_HOST, port, secure: port === 465, auth: { user: SMTP_USER, pass: SMTP_PASS } })
-    : null;
-  return transporter;
-}
-
-async function sendCodeEmail(to: string, code: string): Promise<void> {
-  const mail = mailer();
-  if (!mail) {
-    // Local development only (production answers 503 before this): lets the flow be tried without SMTP.
-    console.log(`[password-reset] code for ${to}: ${code}`);
-    return;
-  }
-  await mail.sendMail({
-    from: process.env.MAIL_FROM || `Ovenisto <${process.env.SMTP_USER}>`,
-    to,
-    subject: `${code} is your Ovenisto password reset code`,
-    text: `Your Ovenisto password reset code is ${code}.\n\nEnter it on the website within 10 minutes to choose a new password.\nIf you didn't ask for this, you can ignore this email; your password stays the same.`,
-    html: `<div style="font-family:Arial,sans-serif;max-width:420px;margin:auto;padding:24px;color:#141413">
-<p style="font-size:16px;margin:0 0 12px">Your Ovenisto password reset code:</p>
-<p style="font-size:32px;font-weight:bold;letter-spacing:8px;margin:0 0 16px;color:#c96442">${code}</p>
-<p style="font-size:14px;color:#6e6d68;margin:0">Enter it on the website within 10 minutes to choose a new password. If you didn't ask for this, ignore this email; your password stays the same.</p>
-</div>`,
-  });
-}
-
 function adminAuth() {
   const app = getFirebaseApp();
   if (!app) throw new ApiError('Password reset by code is not set up yet.', 503);
@@ -107,7 +75,7 @@ const lastSent = new Map<string, number>();
 
 export const requestPasswordReset = asyncHandler(async (req: Request, res: Response) => {
   const email = normEmail(req.body.email);
-  if (!mailer() && env.NODE_ENV === 'production') throw new ApiError('Password reset by code is not set up yet.', 503);
+  if (!mailReady() && env.NODE_ENV === 'production') throw new ApiError('Password reset by code is not set up yet.', 503);
   const now = Date.now();
   if (now - (lastSent.get(email) ?? 0) < RESEND_AFTER_MS) throw ApiError.tooManyRequests('Please wait a minute before asking for another code.');
   if (lastSent.size > 5000) lastSent.clear();
@@ -119,7 +87,7 @@ export const requestPasswordReset = asyncHandler(async (req: Request, res: Respo
   const challenge = createChallenge(secret(), email, code, user?.tokensValidAfterTime ?? '', now);
   if (user) {
     try {
-      await sendCodeEmail(email, code);
+      await sendResetCode(email, code, 'on the website');
     } catch (err) {
       console.error('[password-reset] email failed:', err);
       lastSent.delete(email);
