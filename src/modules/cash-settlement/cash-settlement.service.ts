@@ -774,6 +774,8 @@ export async function createSettlement(
     actualOnline?: number;
     actualByMethod?: Record<string, number>;
     notes?: string;
+    /** The total the manager was looking at. */
+    totalExpected?: number;
   },
   outletScope: string | null
 ) {
@@ -782,6 +784,11 @@ export async function createSettlement(
 
   if (!staffBalance || staffBalance.orders.length === 0) {
     throw ApiError.badRequest('No uncleared orders found for this staff member');
+  }
+
+  // A sale made while the manager was counting would be cleared without its cash, and read as a shortage.
+  if (data.totalExpected != null && Math.abs(Number(data.totalExpected) - staffBalance.totalExpected) >= 0.01) {
+    throw new ApiError(`${staffBalance.staffName}'s collections changed to Rs. ${staffBalance.totalExpected.toLocaleString()} while this was open. Check the new total and settle again.`, 409);
   }
 
   // CashSettlement.staffId is a required foreign key to User — a rider with no linked
@@ -828,7 +835,8 @@ export async function createSettlement(
   const actualCard = data.actualCard !== undefined ? Number(data.actualCard) : (actualByMethod['Credit Card'] ?? expectedCard);
   const actualOnline = data.actualOnline !== undefined ? Number(data.actualOnline) : (actualByMethod['JazzCash'] || 0) + (actualByMethod['EasyPaisa'] || 0);
 
-  const totalActual = totalActualFromMethods > 0
+  // Amounts given per method are the whole answer, all zeros included.
+  const totalActual = Object.keys(actualByMethod).length > 0
     ? Number(totalActualFromMethods.toFixed(2))
     : Number((actualCash + actualCard + actualOnline).toFixed(2));
 
@@ -898,7 +906,7 @@ export async function createSettlement(
         totalActual,
         cashDifference,
         paymentBreakdown,
-        notes: data.notes || null,
+        notes: data.notes ? String(data.notes).slice(0, 255) : null,
       },
       include: {
         orders: true,
@@ -1004,7 +1012,9 @@ export async function getSettlementHistory(
     } catch {}
 
     where.staffId = { in: candidateStaffIds };
-  } else if (outletScope) {
+  }
+  // The branch rule holds for one person's history too.
+  if (outletScope) {
     where.OR = [
       { outletId: outletScope },
       { outletId: null },
