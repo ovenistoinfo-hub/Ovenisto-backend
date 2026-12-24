@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 51 `*.test.ts` files (710 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 52 `*.test.ts` files (714 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1093,3 +1093,13 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - It calls `GET /reports/net-profit` twice (that endpoint now also returns `orders`), so its figures always equal the Net Profit section. Its query key starts with `net-profit`, which is how `refreshSalesSections` reaches it.
 - "This month so far" is set against the SAME days of last month (1–22 Dec against 1–22 Nov), never the full month; "Last full month" compares whole months. Dates: pure `lib/comparePeriods.ts` (tested).
 - Colour means good or bad, not up or down: lower expenses are green. Food cost is neutral because it follows sales.
+
+## Attendance, leave and cash rules (QA 2026-12-24)
+- **Clock-in:** refused on approved leave and on a day off. With no published shift the person is simply `present` (it used to assume the morning shift and mark them absent). Clock-in is claimed in one
+  transaction, so a double tap uses one half day. `currentRecord` finds the record still open, so an evening shift can clock out after midnight.
+- **Auto check-out 5 minutes after the shift end is the owner's rule (2026-07-30).** It writes overtime 0, so overtime longer than 5 minutes is never recorded. Asked the owner; don't change it alone.
+- **Correcting attendance and changing or deleting a published schedule are Admin / Super Admin only,** on the server too. A correction to or from `halfday` moves the balance.
+- **Leave** (`leave.rules.ts`, tested): days are counted per calendar year and each year has its own balance. Requests still pending count against the balance. Approval checks the balance again, takes the days once,
+  refuses your own request, and removes an `absent` record inside the leave (it would cost a penalty). Only an Admin or Super Admin approves; the branch Admin gets the alert.
+- **Registers:** opening and closing amounts are checked, one open register per branch holds under simultaneous taps, and the second of two closings is refused. The sales totals at closing still come from the POS screen.
+- **Settlement:** the screen sends the total it shows; if it changed meanwhile the server answers 409 and clears nothing. History is limited to the caller's branch even with `staffId`.

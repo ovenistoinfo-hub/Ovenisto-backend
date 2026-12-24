@@ -54,6 +54,9 @@ const corsMiddleware = (
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Outlet-Id'],
+    // The browser asks permission before each call to a new address. Remembered for 2 hours (Chrome's limit), or every
+    // call pays the round trip twice.
+    maxAge: 7200,
   })
 );
 
