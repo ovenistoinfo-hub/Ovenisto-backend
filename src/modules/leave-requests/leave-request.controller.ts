@@ -3,7 +3,9 @@ import { prisma } from '../../config/database.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
+import type { Prisma } from '@prisma/client';
 import { resolveOutletScope, resolveCreateOutlet } from '../../middleware/outletScope.js';
+import { leaveDaysByYear, leaveSchema } from './leave.rules.js';
 
 const adminRoles = ['Super Admin', 'Admin', 'Manager'];
 
@@ -105,120 +107,62 @@ export const getLeaveRequests = asyncHandler(async (req: Request, res: Response)
   return res.json(ApiResponse.success(data));
 });
 
+type BalancedType = 'annual' | 'sick' | 'casual';
+const TX = { timeout: 20000 };
+
+/** Leave days of these dates per year, by the person's published schedule and weekly day off. */
+async function daysFor(tx: Prisma.TransactionClient, userId: string, startDate: string, endDate: string) {
+  const [emp, published] = await Promise.all([
+    tx.employee.findFirst({ where: { userId }, select: { defaultOffDay: true } }),
+    tx.staffSchedule.findMany({ where: { userId, status: 'published' }, select: { weekStart: true, shifts: true } }),
+  ]);
+  return leaveDaysByYear(startDate, endDate, published, emp?.defaultOffDay ?? 1);
+}
+
+const total = (days: Map<number, number>) => [...days.values()].reduce((a, b) => a + b, 0);
+
 export const submitLeaveRequest = asyncHandler(async (req: Request, res: Response) => {
-  const { leaveType, startDate, endDate, reason } = req.body;
-  if (!leaveType || !startDate || !endDate || !reason) {
-    throw new ApiError('leaveType, startDate, endDate, reason are required', 400);
-  }
-
-  const validTypes = ['casual', 'sick', 'annual', 'emergency'];
-  if (!validTypes.includes(leaveType)) throw new ApiError('Invalid leave type', 400);
-
-  const start = new Date(startDate + 'T00:00:00Z');
-  const end   = new Date(endDate + 'T00:00:00Z');
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
-    throw new ApiError('startDate and endDate must be valid YYYY-MM-DD dates', 400);
-  }
-  if (end < start) throw new ApiError('endDate must be >= startDate', 400);
-
+  const parsed = leaveSchema.safeParse(req.body);
+  if (!parsed.success) throw new ApiError(parsed.error.errors[0].message, 400);
+  const { leaveType, startDate, endDate, reason } = parsed.data;
   const userId = req.user!.id;
-
-  // Dates are plain "YYYY-MM-DD" strings, so string comparison is date comparison.
-  const overlapping = await prisma.leaveRequest.findFirst({
-    where: { userId, status: { in: ['pending', 'approved'] }, startDate: { lte: endDate }, endDate: { gte: startDate } },
-    select: { startDate: true, endDate: true },
-  });
-  if (overlapping) {
-    throw new ApiError(`You already have a leave request from ${overlapping.startDate} to ${overlapping.endDate} that overlaps these dates`, 400);
-  }
-
-  // 1. Fetch user's HR profile defaultOffDay (0=Sun..6=Sat, default: 1 = Monday)
-  const emp = await prisma.employee.findFirst({ where: { userId } });
-  const userDefaultOff = emp?.defaultOffDay ?? 1;
-
-  // 2. Fetch all published schedules for this user that cover the leave period
-  const userSchedules = await prisma.staffSchedule.findMany({
-    where: { userId, status: 'published' },
-    include: { shifts: true },
-  });
-
-  let totalDays = 0;
-  let curMs = start.getTime();
-  const endMs = end.getTime();
-
-  while (curMs <= endMs) {
-    const curDate = new Date(curMs);
-    const jsDay = curDate.getUTCDay(); // 0=Sun..6=Sat
-
-    // Calculate weekStart (Monday) for curDate
-    const diff = jsDay === 0 ? -6 : 1 - jsDay;
-    const mondayMs = curMs + diff * 86_400_000;
-    const weekStartStr = new Date(mondayMs).toISOString().split('T')[0];
-    const dayIndex = jsDay === 0 ? 6 : jsDay - 1; // 0=Mon..6=Sun
-
-    const matchingSched = userSchedules.find(s => s.weekStart === weekStartStr);
-
-    let isOffDay = false;
-    if (matchingSched) {
-      const shift = matchingSched.shifts.find(s => s.dayIndex === dayIndex);
-      if (shift?.shiftType === 'off') {
-        isOffDay = true;
-      }
-    } else {
-      if (jsDay === userDefaultOff) {
-        isOffDay = true;
-      }
-    }
-
-    if (!isOffDay) {
-      totalDays++;
-    }
-
-    curMs += 86_400_000;
-  }
-
-  if (totalDays === 0) totalDays = 1;
-  if (leaveType !== 'emergency') {
-    const balance = await prisma.leaveBalance.upsert({
-      where: { userId_year: { userId, year: currentYear() } },
-      update: {},
-      create: { userId, year: currentYear() },
-    });
-    const usedField = `${leaveType}Used` as 'annualUsed' | 'sickUsed' | 'casualUsed';
-    const totalField = leaveType as 'annual' | 'sick' | 'casual';
-    if (usedField in { annualUsed: 1, sickUsed: 1, casualUsed: 1 }) {
-      const used = balance[usedField] as number;
-      const total = balance[totalField] as number;
-      const remaining = Math.max(0, total - used);
-      if (remaining <= 0) {
-        throw new ApiError(
-          `You have exhausted your ${leaveType} leave balance (0 days left).`,
-          400,
-        );
-      }
-      if (totalDays > remaining) {
-        throw new ApiError(
-          `Insufficient ${leaveType} leave balance (only ${remaining} day${remaining === 1 ? '' : 's'} left, but requested ${totalDays} days).`,
-          400,
-        );
-      }
-    }
-  }
-
   const outletId = resolveCreateOutlet(req);
 
-  const request = await prisma.leaveRequest.create({
-    data: {
-      userId,
-      outletId,
-      leaveType,
-      startDate,
-      endDate,
-      totalDays,
-      reason,
-      appliedOn: todayStr(),
-    },
-  });
+  const request = await prisma.$transaction(async (tx) => {
+    // One request at a time per person: two sent together must see each other.
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId} FOR UPDATE`;
+
+    // Dates are plain "YYYY-MM-DD" strings, so string comparison is date comparison.
+    const overlapping = await tx.leaveRequest.findFirst({
+      where: { userId, status: { in: ['pending', 'approved'] }, startDate: { lte: endDate }, endDate: { gte: startDate } },
+      select: { startDate: true, endDate: true },
+    });
+    if (overlapping) {
+      throw new ApiError(`You already have a leave request from ${overlapping.startDate} to ${overlapping.endDate} that overlaps these dates`, 400);
+    }
+
+    const days = await daysFor(tx, userId, startDate, endDate);
+    if (leaveType !== 'emergency') {
+      // Requests still waiting count too, or several small ones together pass the balance.
+      const waiting = await tx.leaveRequest.findMany({ where: { userId, leaveType, status: 'pending' }, select: { startDate: true, endDate: true } });
+      const waitingDays = await Promise.all(waiting.map((w) => daysFor(tx, userId, w.startDate, w.endDate)));
+      for (const [year, asked] of days) {
+        const balance = await tx.leaveBalance.upsert({ where: { userId_year: { userId, year } }, update: {}, create: { userId, year } });
+        const pending = waitingDays.reduce((sum, w) => sum + (w.get(year) ?? 0), 0);
+        const left = Math.max(0, balance[leaveType] - balance[`${leaveType}Used`] - pending);
+        if (asked > left) {
+          throw new ApiError(
+            `Not enough ${leaveType} leave for ${year}: ${left} day${left === 1 ? '' : 's'} left${pending ? ` (${pending} waiting for approval)` : ''}, ${asked} asked for.`,
+            400,
+          );
+        }
+      }
+    }
+
+    return tx.leaveRequest.create({
+      data: { userId, outletId, leaveType, startDate, endDate, totalDays: total(days), reason, appliedOn: todayStr() },
+    });
+  }, TX);
 
   return res.status(201).json(ApiResponse.created(request, 'Leave request submitted'));
 });
@@ -229,7 +173,9 @@ export const cancelLeaveRequest = asyncHandler(async (req: Request, res: Respons
   if (existing.userId !== req.user!.id) throw new ApiError('Leave request not found', 404);
   if (existing.status !== 'pending') throw new ApiError('Only pending requests can be cancelled', 400);
 
-  await prisma.leaveRequest.delete({ where: { id: req.params.id } });
+  // Only while still pending: an approval at the same moment wins.
+  const gone = await prisma.leaveRequest.deleteMany({ where: { id: existing.id, status: 'pending' } });
+  if (gone.count === 0) throw new ApiError('Only pending requests can be cancelled', 400);
   return res.json(ApiResponse.success(null, 'Leave request cancelled'));
 });
 
@@ -245,43 +191,48 @@ export const reviewLeaveRequest = asyncHandler(async (req: Request, res: Respons
   const scope = resolveOutletScope(req);
   if (scope && existing.outletId !== scope) throw new ApiError('Leave request not found', 404);
 
+  if (existing.userId === req.user!.id) throw new ApiError('You cannot review your own leave request', 403);
   if (existing.status !== 'pending') throw new ApiError('Only pending requests can be reviewed', 400);
 
   const newStatus = action === 'approve' ? 'approved' : 'rejected';
 
   const updated = await prisma.$transaction(async (tx) => {
-    const updated_ = await tx.leaveRequest.update({
-      where: { id: existing.id },
+    const claimed = await tx.leaveRequest.updateMany({
+      where: { id: existing.id, status: 'pending' },
       data: {
         status: newStatus,
         reviewedById: req.user!.id,
         reviewedOn: todayStr(),
-        reviewNote: reviewNote || null,
+        reviewNote: reviewNote ? String(reviewNote).slice(0, 500) : null,
       },
     });
+    if (claimed.count === 0) throw new ApiError('Only pending requests can be reviewed', 400);
 
     if (action === 'approve') {
-      const year = currentYear();
-      const field = `${existing.leaveType}Used` as 'annualUsed' | 'sickUsed' | 'casualUsed';
-      const totalField = existing.leaveType as 'annual' | 'sick' | 'casual';
-      if (field in { annualUsed: 1, sickUsed: 1, casualUsed: 1 }) {
-        const bal = await tx.leaveBalance.upsert({
-          where: { userId_year: { userId: existing.userId, year } },
-          update: {},
-          create: { userId: existing.userId, year },
-        });
-        const currentUsed = bal[field] as number;
-        const totalAllowed = bal[totalField] as number;
-        const newUsed = Math.min(totalAllowed, currentUsed + existing.totalDays);
-        await tx.leaveBalance.update({
-          where: { id: bal.id },
-          data: { [field]: newUsed },
-        });
+      const { userId, startDate, endDate } = existing;
+      const days = await daysFor(tx, userId, startDate, endDate);
+      if (existing.leaveType !== 'emergency') {
+        const type = existing.leaveType as BalancedType;
+        for (const [year, count] of days) {
+          const balance = await tx.leaveBalance.upsert({ where: { userId_year: { userId, year } }, update: {}, create: { userId, year } });
+          const taken = await tx.leaveBalance.updateMany({
+            where: { id: balance.id, [`${type}Used`]: { lte: balance[type] - count } },
+            data: { [`${type}Used`]: { increment: count } },
+          });
+          if (taken.count === 0) {
+            const left = Math.max(0, balance[type] - balance[`${type}Used`]);
+            throw new ApiError(`Not enough ${type} leave for ${year}: ${left} left, ${count} needed. Reject it, or raise the balance under Manage Leaves first.`, 400);
+          }
+        }
       }
+      // The schedule may have changed since it was asked for.
+      await tx.leaveRequest.update({ where: { id: existing.id }, data: { totalDays: total(days) } });
+      // Approved after the day was already marked absent (a sick day): the absence would still cost a penalty.
+      await tx.attendanceRecord.deleteMany({ where: { userId, status: 'absent', clockIn: null, date: { gte: startDate, lte: endDate } } });
     }
 
-    return updated_;
-  });
+    return tx.leaveRequest.findUniqueOrThrow({ where: { id: existing.id } });
+  }, TX);
 
   return res.json(ApiResponse.success(updated, `Leave request ${newStatus}`));
 });

@@ -22,4 +22,5 @@ attendanceRouter.get('/my-history',   authenticate, getMyHistory);
 
 attendanceRouter.post('/mark-absent',  authenticate, authorize(adminRoles), markAbsent);
 attendanceRouter.get('/',             authenticate, authorize(adminRoles), getAllAttendance);
-attendanceRouter.patch('/:id',        authenticate, authorize(adminRoles), correctAttendance);
+// Not a Manager: the staff app shows them no edit button either.
+attendanceRouter.patch('/:id',        authenticate, authorize(['Super Admin', 'Admin']), correctAttendance);

@@ -88,6 +88,7 @@ export const saveSchedule = asyncHandler(async (req: Request, res: Response) => 
     if (existing) {
       const scope = resolveOutletScope(req);
       if (scope && existing.outletId !== scope) throw new ApiError('Schedule not found', 404);
+      if (existing.status === 'published' && req.user!.role === 'Manager') throw new ApiError('Only an Admin can change a published schedule', 403);
       await tx.scheduleShift.deleteMany({ where: { scheduleId: existing.id } });
       await tx.staffSchedule.update({
         where: { id: existing.id },
@@ -151,6 +152,7 @@ export const deleteSchedule = asyncHandler(async (req: Request, res: Response) =
 
   const scope = resolveOutletScope(req);
   if (scope && existing.outletId !== scope) throw new ApiError('Schedule not found', 404);
+  if (existing.status === 'published' && req.user!.role === 'Manager') throw new ApiError('Only an Admin can change a published schedule', 403);
 
   await prisma.staffSchedule.delete({ where: { id: req.params.id } });
   return res.json(ApiResponse.success(null, 'Schedule deleted'));

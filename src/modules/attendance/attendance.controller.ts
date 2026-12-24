@@ -226,6 +226,9 @@ async function autoClockOutUnclosedShifts(outletId?: string | null) {
       scheduledEndMs += 24 * 60 * 60_000;
     }
 
+    // Shift timings changed after this person came in: an end before the clock-in is not theirs.
+    if (scheduledEndMs <= record.clockIn!.getTime()) continue;
+
     const autoClockOutThresholdMs = scheduledEndMs + 5 * 60_000;
 
     if (Date.now() > autoClockOutThresholdMs) {
@@ -251,6 +254,12 @@ export const clockIn = asyncHandler(async (req: Request, res: Response) => {
     where: { userId_date: { userId, date } },
   });
   if (existing?.clockIn) throw new ApiError('Already clocked in today', 400);
+
+  const onLeave = await prisma.leaveRequest.findFirst({
+    where: { userId, status: 'approved', startDate: { lte: date }, endDate: { gte: date } },
+    select: { id: true },
+  });
+  if (onLeave) throw new ApiError('You are on approved leave today. You cannot clock in.', 400);
 
   const outletId = resolveCreateOutlet(req);
   const now = new Date();
@@ -278,8 +287,9 @@ export const clockIn = asyncHandler(async (req: Request, res: Response) => {
   }
   const graceMinutesValue = settings?.graceMinutes ?? 15;
   const shiftConfig = (settings?.shiftConfig as Record<string, { start?: string; end?: string }>) ?? {};
-  const shiftType = todayShift?.shiftType || 'morning';
-  const startTimeStr = shiftConfig[shiftType]?.start ?? todayShift?.startTime ?? SHIFT_TEMPLATES[shiftType]?.startTime ?? '09:00';
+  const shiftType = todayShift?.shiftType;
+  // No published shift today: there is no start time to be early or late for, so the person is simply present.
+  const startTimeStr = shiftType && (shiftConfig[shiftType]?.start ?? todayShift?.startTime ?? SHIFT_TEMPLATES[shiftType]?.startTime ?? '09:00');
 
   if (startTimeStr) {
     const pktNow = new Date(Date.now() + 5 * 60 * 60 * 1000);
@@ -317,11 +327,6 @@ export const clockIn = asyncHandler(async (req: Request, res: Response) => {
 
       if (balance.halfdayUsed < balance.halfday) {
         status = 'halfday';
-        // Consume 1 half day
-        await prisma.leaveBalance.update({
-          where: { id: balance.id },
-          data: { halfdayUsed: { increment: 1 } },
-        });
       } else {
         // Half days are exhausted! Mark as absent.
         if (existing) {
@@ -339,25 +344,35 @@ export const clockIn = asyncHandler(async (req: Request, res: Response) => {
     }
   }
 
-  const record = existing
-    ? await prisma.attendanceRecord.update({
-        where: { id: existing.id },
-        data: { clockIn: now, status },
-      })
-    : await prisma.attendanceRecord.create({
-        data: { userId, outletId, date, clockIn: now, status },
-      });
+  const record = await prisma.$transaction(async (tx) => {
+    // A double tap: only the first one clocks in, and only one half day is used.
+    await tx.attendanceRecord.createMany({ data: { userId, outletId, date, status }, skipDuplicates: true });
+    const claimed = await tx.attendanceRecord.updateMany({ where: { userId, date, clockIn: null }, data: { clockIn: now, status } });
+    if (claimed.count === 0) throw new ApiError('Already clocked in today', 400);
+    if (status === 'halfday') {
+      await tx.leaveBalance.update({ where: { userId_year: { userId, year: currentYear() } }, data: { halfdayUsed: { increment: 1 } } });
+    }
+    return tx.attendanceRecord.findUniqueOrThrow({ where: { userId_date: { userId, date } } });
+  }, { timeout: 20000 });
 
   return res.status(201).json(ApiResponse.created(record, 'Clocked in'));
 });
 
+/**
+ * The record to show and to clock out of: the one still open, else today's. An evening shift ends after midnight, when
+ * "today" is already the next date.
+ */
+async function currentRecord(userId: string) {
+  return (await prisma.attendanceRecord.findFirst({
+    where: { userId, clockIn: { gte: new Date(Date.now() - 20 * 60 * 60_000) }, clockOut: null },
+    orderBy: { date: 'desc' },
+  })) ?? prisma.attendanceRecord.findUnique({ where: { userId_date: { userId, date: todayStr() } } });
+}
+
 export const clockOut = asyncHandler(async (req: Request, res: Response) => {
   const userId = req.user!.id;
-  const date = todayStr();
 
-  const record = await prisma.attendanceRecord.findUnique({
-    where: { userId_date: { userId, date } },
-  });
+  const record = await currentRecord(userId);
   if (!record?.clockIn) throw new ApiError('Not clocked in today', 400);
   if (record.clockOut) throw new ApiError('Already clocked out today', 400);
 
@@ -379,11 +394,15 @@ export const getMyStatus = asyncHandler(async (req: Request, res: Response) => {
   const userRec = await prisma.user.findUnique({ where: { id: userId } });
   await autoClockOutUnclosedShifts(userRec?.outletId);
 
-  let record = await prisma.attendanceRecord.findUnique({
-    where: { userId_date: { userId, date } },
+  let record = await currentRecord(userId);
+
+  // On approved leave nobody is absent.
+  const onLeave = !record && await prisma.leaveRequest.findFirst({
+    where: { userId, status: 'approved', startDate: { lte: date }, endDate: { gte: date } },
+    select: { id: true },
   });
 
-  if (!record) {
+  if (!record && !onLeave) {
     // Check if shift window has expired to auto-mark absent
     const weekStart = currentWeekStart();
     const dayIndex = todayDayIndex();
@@ -580,7 +599,16 @@ export const correctAttendance = asyncHandler(async (req: Request, res: Response
     ? (co ? await calcOvertimeMinutes(existing.userId, existing.outletId, existing.date, new Date(co)) : 0)
     : undefined;
 
-  const updated = await prisma.attendanceRecord.update({
+  // A half day costs one from that year's balance, so a correction to or from it moves the balance too.
+  const halfDays = status === undefined ? 0 : Number(status === 'halfday') - Number(existing.status === 'halfday');
+
+  const updated = await prisma.$transaction(async (tx) => {
+    if (halfDays !== 0) {
+      const key = { userId: existing.userId, year: Number(existing.date.slice(0, 4)) };
+      if (halfDays > 0) await tx.leaveBalance.upsert({ where: { userId_year: key }, update: { halfdayUsed: { increment: 1 } }, create: { ...key, halfdayUsed: 1 } });
+      else await tx.leaveBalance.updateMany({ where: { ...key, halfdayUsed: { gt: 0 } }, data: { halfdayUsed: { decrement: 1 } } });
+    }
+    return tx.attendanceRecord.update({
     where: { id: req.params.id },
     data: {
       ...(ci !== undefined ? { clockIn: ci ? new Date(ci) : null } : {}),
@@ -589,7 +617,8 @@ export const correctAttendance = asyncHandler(async (req: Request, res: Response
       ...(notes !== undefined ? { notes } : {}),
       ...(overtimeMinutes !== undefined ? { overtimeMinutes } : {}),
     },
-  });
+    });
+  }, { timeout: 20000 });
 
   return res.json(ApiResponse.success(updated, 'Attendance corrected'));
 });
