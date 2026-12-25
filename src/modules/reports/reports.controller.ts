@@ -16,6 +16,7 @@ import {
   parseTimeOfDay, isWithinTimeOfDay, splitOrderTotalByLine,
   type CogsRecipe, type CogsItem,
 } from './reports.helpers.js';
+import { breakEven, netProfitFigures, qtyInPricedUnit } from './profit.rules.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from '../stock/autoExpiry.js';
 import { getActiveBalances } from '../cash-settlement/cash-settlement.service.js';
@@ -1143,127 +1144,132 @@ export const getTopItems = asyncHandler(async (req: Request, res: Response) => {
   );
 });
 
+/** Recipe cost of everything sold: ingredients at their price, produced items at the cost of their latest batch. */
+async function soldFoodCost(items: CogsItem[]) {
+  const menuItemIds = [...new Set(items.map((i) => i.menuItemId).filter((x): x is string => !!x))];
+  if (menuItemIds.length === 0) return { cogs: 0, noRecipe: [] as string[] };
+  const recipes = await prisma.foodRecipe.findMany({
+    where: { menuItemId: { in: menuItemIds } },
+    select: {
+      menuItemId: true, variantId: true, ingredientId: true, productionItemId: true, qtyPerUnit: true, usageUnitId: true,
+      usageUnit: { select: { conversionsFrom: { select: { toUnitId: true, factor: true } } } },
+      ingredient: { select: { purchasePrice: true, unitId: true } },
+    },
+  });
+  const producedIds = [...new Set(recipes.map((r) => r.productionItemId).filter((x): x is string => !!x))];
+  const batches = producedIds.length === 0 ? [] : await prisma.productionBatch.findMany({
+    where: { productionItemId: { in: producedIds }, unitCost: { not: null } },
+    orderBy: { createdAt: 'desc' }, distinct: ['productionItemId'],
+    select: { productionItemId: true, unitCost: true },
+  });
+
+  const priceById = new Map(batches.map((x) => [x.productionItemId, Number(x.unitCost)]));
+  const costed: CogsRecipe[] = [];
+  for (const r of recipes) {
+    const id = r.ingredientId ?? r.productionItemId;
+    if (!id) continue;
+    if (r.ingredient) priceById.set(id, Number(r.ingredient.purchasePrice ?? 0));
+    const conversions = (r.usageUnit?.conversionsFrom ?? []).map((c) => ({ toUnitId: c.toUnitId, factor: Number(c.factor) }));
+    costed.push({
+      menuItemId: r.menuItemId, variantId: r.variantId, ingredientId: id,
+      qtyPerUnit: r.ingredient ? qtyInPricedUnit(Number(r.qtyPerUnit), r.usageUnitId, r.ingredient.unitId, conversions) : Number(r.qtyPerUnit),
+    });
+  }
+  const withRecipe = new Set(recipes.map((r) => r.menuItemId));
+  const missing = menuItemIds.filter((id) => !withRecipe.has(id));
+  const names = missing.length === 0 ? [] : await prisma.foodMenuItem.findMany({ where: { id: { in: missing } }, select: { name: true }, orderBy: { name: 'asc' } });
+  return { cogs: computeCogs(items, costed, priceById), noRecipe: names.map((n) => n.name) };
+}
+
+/** Everything behind the bottom line for whole PKT days `from`..`to`. */
+async function loadProfit(from: string, to: string, outletId: string | undefined) {
+  const { gte, lte } = parseDateRange(from, to);
+  const at = { gte, lte };
+  // Expense and Purchase hold a date without a time. The PKT-shifted range would also catch the day before.
+  const on = { gte: new Date(`${from}T00:00:00.000Z`), lte: new Date(`${to}T00:00:00.000Z`) };
+  const branch = outletId ? { outletId } : {};
+
+  const [orders, expenseRows, wasteRows, purchaseRows, counts, settlements, payouts] = await Promise.all([
+    prisma.order.findMany({
+      where: { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true },
+      select: { total: true, tax: true, items: { where: { status: { not: 'cancelled' } }, select: { menuItemId: true, variantId: true, qty: true } } },
+    }),
+    prisma.expense.findMany({ where: { ...branch, date: on }, select: { amount: true, category: true } }),
+    prisma.wasteRecord.findMany({ where: { ...branch, date: at }, select: { cost: true, reason: true } }),
+    prisma.purchase.findMany({ where: { ...branch, date: on, status: { not: 'pending' } }, select: { total: true } }),
+    prisma.stockTake.aggregate({ where: { ...branch, status: 'completed', completedAt: at }, _sum: { totalVarianceValue: true } }),
+    // Only the hand-over in Cash Hub: the register closing counts the same cash once before it.
+    prisma.cashSettlement.aggregate({ where: { ...branch, createdAt: at }, _sum: { cashDifference: true } }),
+    // On the day it is paid, like an expense. `finalPay` already has the advance and penalties taken off.
+    prisma.paymentLog.aggregate({ where: { paidAt: at, ...(outletId ? { employee: { outletId } } : {}) }, _sum: { finalPay: true } }),
+  ]);
+
+  const { cogs, noRecipe } = await soldFoodCost(orders.flatMap((o) => o.items));
+  const figures = netProfitFigures({
+    grossSales: orders.reduce((s, o) => s + Number(o.total), 0),
+    tax: orders.reduce((s, o) => s + Number(o.tax), 0),
+    cogs,
+    foodLoss: wasteRows.reduce((s, w) => s + Number(w.cost ?? 0), 0),
+    stockMissing: -Number(counts._sum.totalVarianceValue ?? 0),
+    cashShort: -Number(settlements._sum.cashDifference ?? 0),
+    expenses: expenseRows.reduce((s, e) => s + Number(e.amount), 0),
+    salaries: Number(payouts._sum.finalPay ?? 0),
+  });
+  return { figures, orders: orders.length, noRecipe, expenseRows, wasteRows, purchaseRows };
+}
+
+const byName = (rows: { name: string; value: number }[]) => {
+  const totals = new Map<string, number>();
+  for (const r of rows) totals.set(r.name, (totals.get(r.name) ?? 0) + r.value);
+  return [...totals.entries()]
+    .map(([name, value]) => ({ name, value: Math.round(value) }))
+    .filter((r) => r.value > 0)
+    .sort((a, b) => b.value - a.value);
+};
+
+const BREAK_EVEN_DAYS = 30;
+
 /**
  * GET /api/reports/net-profit
  *
- * The full bottom line for the Dashboard's "Net Profit" section, over one date range (no
- * time-of-day — expenses and waste aren't hourly), outlet-scoped:
+ * The bottom line for the Dashboard, over whole days, outlet-scoped. The figures are in profit.rules.ts:
  *
- *   Net Profit = Revenue − COGS − Food Loss − Expenses
+ *   Net Profit = Sales − GST − COGS − Food Loss − stock missing − cash short − Expenses − Salaries
  *
- * This is the first place in the app that subtracts ALL FOUR. getPnlReport does
- * Revenue − COGS − Expenses (no waste); getDashboard's financial-overview netProfit does
- * Revenue − Expenses − Food Loss (no COGS). Both are kept as-is; this endpoint is the correct one.
- *   - Revenue   = Σ Order.total  (COMPLETED + cashApproved)
- *   - COGS      = computeCogs over every sold line's recipe ingredients (same engine as P&L)
- *   - Food Loss = Σ WasteRecord.cost  (expired / damaged / wasted stock — the Stock
- *                 Adjustments/Waste page; StockAdjustment type=correction rows are NOT waste)
- *   - Expenses  = Σ Expense.amount  (rent / salary / utilities — the Expenses page)
+ * getPnlReport and getDashboard still carry older, shorter formulas that no screen shows; this one is correct.
  *
- * `purchases` (Σ Purchase.total for received purchases in range) is returned for CONTEXT only —
- * it is NOT subtracted. Buying stock is inventory (an asset); it becomes a cost as it is
- * consumed (COGS) or wasted (Food Loss), not when it is bought. Shown as a separate tile so the
- * user can see stock-buying activity alongside the bottom line.
+ * `purchases` is context only, NOT subtracted: stock becomes a cost when it is sold (COGS) or wasted.
+ *
+ * `?breakEven=1` adds the break-even, always from the last 30 days up to `to`: rent and salaries are paid
+ * once a month, so a single day or half a month would miss them.
  */
 export const getNetProfit = asyncHandler(async (req: Request, res: Response) => {
-  const { gte, lte, outletId } = getParams(req);
-  const completedWhere = { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true };
+  const { outletId } = getParams(req);
+  const from = req.query.from as string;
+  const to = req.query.to as string;
 
-  const [completed, expenseRows, wasteRows, purchaseRows] = await Promise.all([
-    prisma.order.findMany({
-      where: completedWhere,
-      select: { total: true, items: { select: { menuItemId: true, variantId: true, qty: true } } },
-    }),
-    prisma.expense.findMany({
-      where: { ...(outletId ? { outletId } : {}), date: { gte, lte } },
-      select: { amount: true, category: true },
-    }),
-    prisma.wasteRecord.findMany({
-      where: { ...(outletId ? { outletId } : {}), date: { gte, lte } },
-      select: { cost: true, reason: true },
-    }),
-    prisma.purchase.findMany({
-      where: { ...(outletId ? { outletId } : {}), date: { gte, lte }, status: { not: 'pending' } },
-      select: { total: true },
-    }),
+  const today = new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const lastDay = to < today ? to : today;
+  const firstDay = new Date(Date.parse(`${lastDay}T00:00:00.000Z`) - (BREAK_EVEN_DAYS - 1) * 86_400_000).toISOString().slice(0, 10);
+
+  const [period, month] = await Promise.all([
+    loadProfit(from, to, outletId),
+    req.query.breakEven === '1' ? loadProfit(firstDay, lastDay, outletId) : null,
   ]);
-
-  const revenue = completed.reduce((s, o) => s + Number(o.total), 0);
-
-  // COGS — same inline load pattern getPnlReport / getSalesByChannel use (kept inline so
-  // reports.helpers.ts stays DB-free for its pure unit tests).
-  const menuItemIds = [
-    ...new Set(completed.flatMap((o) => o.items.map((i) => i.menuItemId)).filter((x): x is string => !!x)),
-  ];
-  let cogs = 0;
-  if (menuItemIds.length > 0) {
-    const recipes = await prisma.foodRecipe.findMany({
-      where: { menuItemId: { in: menuItemIds } },
-      select: { menuItemId: true, variantId: true, ingredientId: true, qtyPerUnit: true },
-    });
-    const ingredientIds = [...new Set(recipes.map((r) => r.ingredientId).filter((id): id is string => id !== null))];
-    const ingredients = await prisma.ingredient.findMany({
-      where: { id: { in: ingredientIds } },
-      select: { id: true, purchasePrice: true },
-    });
-    const priceById = new Map(ingredients.map((i) => [i.id, Number(i.purchasePrice ?? 0)]));
-    const recipesForCogs = recipes
-      .filter((r): r is typeof r & { ingredientId: string } => r.ingredientId !== null)
-      .map((r) => ({
-        menuItemId: r.menuItemId,
-        variantId: r.variantId,
-        ingredientId: r.ingredientId,
-        qtyPerUnit: Number(r.qtyPerUnit),
-      }));
-    cogs = computeCogs(completed.flatMap((o) => o.items), recipesForCogs, priceById);
-  }
-
-  const expenses = Math.round(expenseRows.reduce((s, e) => s + Number(e.amount), 0));
-  const foodLoss = Math.round(wasteRows.reduce((s, w) => s + Number(w.cost ?? 0), 0));
-  const purchases = Math.round(purchaseRows.reduce((s, p) => s + Number(p.total ?? 0), 0));
-
-  const expCatMap = new Map<string, number>();
-  for (const e of expenseRows) {
-    const name = e.category ?? 'Uncategorized';
-    expCatMap.set(name, (expCatMap.get(name) ?? 0) + Number(e.amount));
-  }
-  const expenseByCategory = [...expCatMap.entries()]
-    .map(([name, value]) => ({ name, value: Math.round(value) }))
-    .filter((r) => r.value > 0)
-    .sort((a, b) => b.value - a.value);
-
-  const wasteReasonMap = new Map<string, number>();
-  for (const w of wasteRows) {
-    const name = w.reason?.trim() || 'Unspecified';
-    wasteReasonMap.set(name, (wasteReasonMap.get(name) ?? 0) + Number(w.cost ?? 0));
-  }
-  const wasteByReason = [...wasteReasonMap.entries()]
-    .map(([name, value]) => ({ name, value: Math.round(value) }))
-    .filter((r) => r.value > 0)
-    .sort((a, b) => b.value - a.value);
-
-  const rev = Math.round(revenue);
-  const roundedCogs = Math.round(cogs);
-  const grossProfit = rev - roundedCogs;
-  const netProfit = grossProfit - foodLoss - expenses;
 
   res.json(
     ApiResponse.success({
-      from: req.query.from as string,
-      to: req.query.to as string,
-      orders: completed.length,
-      revenue: rev,
-      cogs: roundedCogs,
-      grossProfit,
-      foodLoss,
-      expenses,
-      netProfit,
+      from,
+      to,
+      orders: period.orders,
+      ...period.figures,
       /** Context only — NOT subtracted from netProfit. See the handler doc-comment. */
-      purchases,
-      grossMarginPct: rev > 0 ? Math.round((grossProfit / rev) * 100) : 0,
-      netMarginPct: rev > 0 ? Math.round((netProfit / rev) * 100) : 0,
-      expenseByCategory,
-      wasteByReason,
+      purchases: Math.round(period.purchaseRows.reduce((s, p) => s + Number(p.total ?? 0), 0)),
+      expenseByCategory: byName(period.expenseRows.map((e) => ({ name: e.category ?? 'Uncategorized', value: Number(e.amount) }))),
+      wasteByReason: byName(period.wasteRows.map((w) => ({ name: w.reason?.trim() || 'Unspecified', value: Number(w.cost ?? 0) }))),
+      /** Sold dishes without a recipe: their food cost counts as 0, so profit looks too high. */
+      noRecipe: period.noRecipe,
+      breakEven: month && { from: firstDay, to: lastDay, ...breakEven(month.figures, month.orders, BREAK_EVEN_DAYS) },
     })
   );
 });
