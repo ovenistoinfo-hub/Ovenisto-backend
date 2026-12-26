@@ -8,6 +8,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { addOnQty } from '../menu/recipe.units.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { emitOrderEvent, emitTableEvent, emitReservationEvent, emitDeliveryEvent, emitToRider } from '../../socket.js';
 import { fifoDrawdown } from '../stock/dough.helpers.js';
@@ -1476,7 +1477,7 @@ export async function deductStockForConsumedStates(
 
   // ── Also deduct modifier ingredient stock ──
   // Each ordered item carries modifierIds: [{ modifierId, qty }]
-  // For modifier-backed ingredients, deduct qty * item.qty from stock
+  // where qty counts portions; how much one portion takes is set on the dish (MenuItemModifier).
   const allModifierIds = new Set<string>();
   for (const item of items) {
     const mods = Array.isArray((item as any).modifierIds) ? (item as any).modifierIds : [];
@@ -1487,14 +1488,16 @@ export async function deductStockForConsumedStates(
   if (allModifierIds.size > 0) {
     const modifiers = await tx.modifier.findMany({
       where: { id: { in: [...allModifierIds] }, ingredientId: { not: null } },
-      select: { id: true, ingredientId: true },
+      select: { id: true, ingredientId: true, menuItems: { where: { menuItemId: { in: menuItemIds } }, select: { menuItemId: true, qty: true, variantConfig: true } } },
     });
     for (const item of items) {
       const mods = Array.isArray((item as any).modifierIds) ? (item as any).modifierIds : [];
       for (const m of mods) {
         const mod = modifiers.find(md => md.id === m.modifierId);
         if (!mod?.ingredientId) continue;
-        const modQty = (Number(m.qty) || 1) * Number(item.qty);
+        const portion = addOnQty(mod.menuItems.find((l) => l.menuItemId === item.menuItemId), item.variantId);
+        const modQty = portion * (Number(m.qty) || 1) * Number(item.qty);
+        if (modQty <= 0) continue;
         deductions[mod.ingredientId] = (deductions[mod.ingredientId] || 0) + modQty;
       }
     }

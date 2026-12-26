@@ -9,6 +9,7 @@
  */
 
 import { PrismaClient } from '@prisma/client';
+import { toStoredQty, unitFactor } from '../src/modules/menu/recipe.units.js';
 
 const prisma = new PrismaClient();
 
@@ -594,6 +595,15 @@ async function main() {
 
   let itemCount = 0, variantCount = 0, recipeCount = 0;
 
+  // Recipes are stored in the ingredient's own unit (see src/modules/menu/recipe.units.ts).
+  const ingredientUnits = new Map((await prisma.ingredient.findMany({ select: { id: true, unitId: true } })).map((i) => [i.id, i.unitId]));
+  const conversions = await prisma.unitConversion.findMany();
+  const storedQty = (ingredientId: string, qty: number, unitId: string) => {
+    const factor = unitFactor(unitId, ingredientUnits.get(ingredientId), conversions.filter((c) => c.fromUnitId === unitId));
+    if (factor === null) throw new Error(`No unit conversion for ingredient ${ingredientId}`);
+    return toStoredQty(qty, factor);
+  };
+
   for (const def of menuDefs) {
     // Check if already exists
     let item = await prisma.foodMenuItem.findFirst({ where: { code: def.code } });
@@ -648,7 +658,7 @@ async function main() {
             });
             if (!exists) {
               await prisma.foodRecipe.create({
-                data: { menuItemId: item.id, variantId: variant.id, ingredientId: ingId, qtyPerUnit: dec(r.qty), usageUnitId: unitId },
+                data: { menuItemId: item.id, variantId: variant.id, ingredientId: ingId, qtyPerUnit: dec(storedQty(ingId, r.qty, unitId)), usageUnitId: unitId },
               });
               recipeCount++;
             }
@@ -668,7 +678,7 @@ async function main() {
         });
         if (!exists) {
           await prisma.foodRecipe.create({
-            data: { menuItemId: item.id, variantId: null, ingredientId: ingId, qtyPerUnit: dec(r.qty), usageUnitId: unitId },
+            data: { menuItemId: item.id, variantId: null, ingredientId: ingId, qtyPerUnit: dec(storedQty(ingId, r.qty, unitId)), usageUnitId: unitId },
           });
           recipeCount++;
         }

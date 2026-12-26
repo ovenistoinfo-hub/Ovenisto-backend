@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 54 `*.test.ts` files (725 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 55 `*.test.ts` files (727 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1116,3 +1116,10 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 ## Net profit and break-even (2026-12-25)
 Sales − GST − food cost − food loss − missing stock − cash short − expenses − salaries (Payroll, on the day paid). Rules: backend `reports/profit.rules.ts`. Break-even = the last 30 days, `?breakEven=1`.
 `Expense.date` and `Purchase.date` are dates without a time: never filter them with the PKT-shifted `parseDateRange`. Cash short comes from Cash Hub settlements only, not the register closing.
+
+## Recipe and add-on units (2026-12-26)
+- `FoodRecipe.qtyPerUnit` is stored in the **ingredient's own unit** (the one it is priced and stocked in). `PUT /menu/items/:id/recipe` converts from `usageUnitId`, and only `GET /menu/items/:id`
+  and `/recipe` turn it back for the form. Stock, POS, website and reports read the stored figure: never convert it again. Rules: backend `menu/recipe.units.ts`. A unit that doesn't convert is refused (400).
+- `MenuItemModifier.qty` / `variantConfig[].qty` is what one portion of an add-on takes, also in the ingredient's unit; the form converts before saving. An order's `modifierIds[].qty` counts portions.
+  Left at the default 1, one portion takes a whole KG.
+- Self-order (QR) orders don't store `modifierIds`, so their add-ons take no stock yet.

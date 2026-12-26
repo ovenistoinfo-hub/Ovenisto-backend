@@ -20,21 +20,6 @@ const prisma = new PrismaClient();
 async function main() {
   console.log('💰 Recomputing menu item cost & margin…\n');
 
-  // ── Build unit conversion map (unitId → unitId → factor), mirroring FoodMenuForm's buildConversionMap ──
-  const units = await prisma.ingredientUnit.findMany({ include: { conversionsFrom: true } });
-  const conversionMap: Record<string, Record<string, number>> = {};
-  for (const u of units) {
-    conversionMap[u.id] = { [u.id]: 1 };
-    for (const conv of u.conversionsFrom) {
-      conversionMap[u.id][conv.toUnitId] = Number(conv.factor);
-    }
-  }
-  const convertToBaseUnit = (qty: number, fromUnitId: string | null, toUnitId: string): number => {
-    if (!fromUnitId || fromUnitId === toUnitId) return qty;
-    const factor = conversionMap[fromUnitId]?.[toUnitId];
-    return factor !== undefined ? qty * factor : qty;
-  };
-
   // ── Ingredient purchase price + base unit lookup ──
   const ingredients = await prisma.ingredient.findMany({ select: { id: true, unitId: true, purchasePrice: true } });
   const ingMap = new Map(ingredients.map(i => [i.id, i]));
@@ -43,8 +28,7 @@ async function main() {
     if (!recipe.ingredientId) return 0; // production-item-backed recipes have no purchasePrice to cost against
     const ing = ingMap.get(recipe.ingredientId);
     if (!ing || !ing.unitId || ing.purchasePrice == null) return 0;
-    const baseQty = convertToBaseUnit(Number(recipe.qtyPerUnit), recipe.usageUnitId, ing.unitId);
-    return baseQty * Number(ing.purchasePrice);
+    return Number(recipe.qtyPerUnit) * Number(ing.purchasePrice); // stored in the ingredient's own unit
   };
 
   // ── Walk every menu item ──

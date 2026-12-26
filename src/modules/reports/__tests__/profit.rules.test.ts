@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { breakEven, netProfitFigures, qtyInPricedUnit } from '../profit.rules.js';
+import { breakEven, netProfitFigures } from '../profit.rules.js';
 
 const month = { grossSales: 1160000, tax: 160000, cogs: 350000, foodLoss: 20000, stockMissing: 20000, cashShort: 10000, expenses: 200000, salaries: 250000 };
 
@@ -33,14 +33,5 @@ describe('breakEven', () => {
     expect(breakEven(netProfitFigures({ ...month, grossSales: 0, tax: 0 }), 0, 30)).toMatchObject({ reason: 'no-sales', neededSalesPerDay: null });
     expect(breakEven(netProfitFigures({ ...month, expenses: 0, salaries: 0 }), 10, 30).reason).toBe('no-costs');
     expect(breakEven(netProfitFigures({ ...month, cogs: 1200000 }), 10, 30).reason).toBe('sold-at-a-loss');
-  });
-});
-
-describe('qtyInPricedUnit', () => {
-  const g = [{ toUnitId: 'kg', factor: 0.001 }];
-  it('turns grams into kilograms, and leaves the same unit alone', () => {
-    expect(qtyInPricedUnit(150, 'g', 'kg', g)).toBeCloseTo(0.15);
-    expect(qtyInPricedUnit(0.15, 'kg', 'kg', [])).toBe(0.15);
-    expect(qtyInPricedUnit(0.15, null, 'kg', [])).toBe(0.15);
   });
 });

@@ -52,11 +52,3 @@ export function breakEven(p: ReturnType<typeof netProfitFigures>, orders: number
     neededOrdersPerDay: perDay === null ? null : Math.ceil(perDay / (p.revenue / orders)),
   };
 }
-
-/** A recipe can be written in grams while the ingredient is priced per kilogram. */
-export function qtyInPricedUnit(
-  qty: number, usageUnitId: string | null, pricedUnitId: string | null, conversions: { toUnitId: string; factor: number }[],
-): number {
-  if (!usageUnitId || usageUnitId === pricedUnitId) return qty;
-  return qty * (conversions.find((c) => c.toUnitId === pricedUnitId)?.factor ?? 1);
-}

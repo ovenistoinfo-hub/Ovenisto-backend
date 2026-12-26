@@ -7,6 +7,7 @@ import type { Request, Response } from 'express';
 import { prisma } from '../../config/database.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { ApiError } from '../../utils/ApiError.js';
+import { toStoredQty, toTypedQty, unitFactor, type Conversion } from './recipe.units.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 
 // ── Helpers ──
@@ -224,7 +225,7 @@ export const getMenuItem = asyncHandler(async (req: Request, res: Response) => {
         include: {
           ingredient: { include: { unit: true } },
           productionItem: { select: { id: true, name: true, unit: true } },
-          usageUnit: { select: { id: true, name: true } },
+          usageUnit: USAGE_UNIT,
         },
       },
       modifiers: {
@@ -239,7 +240,7 @@ export const getMenuItem = asyncHandler(async (req: Request, res: Response) => {
     },
   });
   if (!item) throw ApiError.notFound('Menu item not found');
-  res.json(ApiResponse.success(normalizeMenuItem(item)));
+  res.json(ApiResponse.success(normalizeMenuItem({ ...item, recipes: item.recipes.map(asTyped) })));
 });
 
 /**
@@ -539,6 +540,34 @@ export const deleteModifier = asyncHandler(async (req: Request, res: Response) =
 // RECIPES (per menu item)
 // ============================================================
 
+const USAGE_UNIT = { select: { id: true, name: true, conversionsFrom: { select: { toUnitId: true, factor: true } } } } as const;
+
+/** A recipe row in the unit it was typed in. Every other reader (stock, POS, reports) wants the stored quantity. */
+function asTyped<T extends { qtyPerUnit: unknown; usageUnitId: string | null; usageUnit: { id: string; name: string; conversionsFrom: Conversion[] } | null; ingredient: { unitId: string | null } | null }>(r: T) {
+  const factor = unitFactor(r.usageUnitId, r.ingredient?.unitId, r.usageUnit?.conversionsFrom) ?? 1;
+  return { ...r, qtyPerUnit: toTypedQty(Number(r.qtyPerUnit), factor), usageUnit: r.usageUnit && { id: r.usageUnit.id, name: r.usageUnit.name } };
+}
+
+/** Typed recipe quantities in each ingredient's own unit, in the same order. */
+async function storedQuantities(rows: { ingredientId?: string | null; usageUnitId?: string | null; qtyPerUnit: unknown }[]): Promise<number[]> {
+  const ids = (key: 'ingredientId' | 'usageUnitId') => [...new Set(rows.map((r) => r[key]).filter((x): x is string => !!x))];
+  const [ingredients, conversions] = await Promise.all([
+    prisma.ingredient.findMany({ where: { id: { in: ids('ingredientId') } }, select: { id: true, name: true, unitId: true } }),
+    prisma.unitConversion.findMany({ where: { fromUnitId: { in: ids('usageUnitId') } }, select: { fromUnitId: true, toUnitId: true, factor: true } }),
+  ]);
+  return rows.map((r) => {
+    const typed = Number(r.qtyPerUnit);
+    if (!(typed > 0)) throw ApiError.badRequest('Each recipe quantity must be more than 0');
+    if (!r.ingredientId) return typed;
+    const ingredient = ingredients.find((i) => i.id === r.ingredientId);
+    const factor = unitFactor(r.usageUnitId, ingredient?.unitId, conversions.filter((c) => c.fromUnitId === r.usageUnitId));
+    if (factor === null) throw ApiError.badRequest(`The unit chosen for ${ingredient?.name ?? 'an ingredient'} can't be converted to the unit it is stocked in`);
+    const stored = toStoredQty(typed, factor);
+    if (stored <= 0) throw ApiError.badRequest(`The quantity of ${ingredient?.name ?? 'an ingredient'} is too small`);
+    return stored;
+  });
+}
+
 /** GET /api/menu/items/:id/recipe */
 export const getRecipe = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
@@ -550,10 +579,10 @@ export const getRecipe = asyncHandler(async (req: Request, res: Response) => {
     include: {
       ingredient: { include: { unit: { select: { id: true, name: true } }, category: { select: { id: true, name: true } } } },
       productionItem: { select: { id: true, name: true, unit: true } },
-      usageUnit: { select: { id: true, name: true } },
+      usageUnit: USAGE_UNIT,
     },
   });
-  res.json(ApiResponse.success(recipes));
+  res.json(ApiResponse.success(recipes.map(asTyped)));
 });
 
 /** PUT /api/menu/items/:id/recipe (replace all) */
@@ -571,15 +600,17 @@ export const updateRecipe = asyncHandler(async (req: Request, res: Response) => 
     }
   }
 
+  const quantities = await storedQuantities(ingredients ?? []);
+
   await prisma.$transaction(async (tx) => {
     await tx.foodRecipe.deleteMany({ where: { menuItemId: id } });
     if (ingredients?.length) {
       await tx.foodRecipe.createMany({
-        data: ingredients.map((r: any) => ({
+        data: ingredients.map((r: any, i: number) => ({
           menuItemId: id,
           ingredientId: r.ingredientId ?? null,
           productionItemId: r.productionItemId ?? null,
-          qtyPerUnit: r.qtyPerUnit,
+          qtyPerUnit: quantities[i],
           variantId: r.variantId || null,
           usageUnitId: r.usageUnitId || null,
         })),
@@ -592,8 +623,8 @@ export const updateRecipe = asyncHandler(async (req: Request, res: Response) => 
     include: {
       ingredient: { include: { unit: { select: { id: true, name: true } } } },
       productionItem: { select: { id: true, name: true, unit: true } },
-      usageUnit: { select: { id: true, name: true } },
+      usageUnit: USAGE_UNIT,
     },
   });
-  res.json(ApiResponse.success(recipes, 'Recipe updated'));
+  res.json(ApiResponse.success(recipes.map(asTyped), 'Recipe updated'));
 });

@@ -16,7 +16,7 @@ import {
   parseTimeOfDay, isWithinTimeOfDay, splitOrderTotalByLine,
   type CogsRecipe, type CogsItem,
 } from './reports.helpers.js';
-import { breakEven, netProfitFigures, qtyInPricedUnit } from './profit.rules.js';
+import { breakEven, netProfitFigures } from './profit.rules.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from '../stock/autoExpiry.js';
 import { getActiveBalances } from '../cash-settlement/cash-settlement.service.js';
@@ -1151,9 +1151,8 @@ async function soldFoodCost(items: CogsItem[]) {
   const recipes = await prisma.foodRecipe.findMany({
     where: { menuItemId: { in: menuItemIds } },
     select: {
-      menuItemId: true, variantId: true, ingredientId: true, productionItemId: true, qtyPerUnit: true, usageUnitId: true,
-      usageUnit: { select: { conversionsFrom: { select: { toUnitId: true, factor: true } } } },
-      ingredient: { select: { purchasePrice: true, unitId: true } },
+      menuItemId: true, variantId: true, ingredientId: true, productionItemId: true, qtyPerUnit: true,
+      ingredient: { select: { purchasePrice: true } },
     },
   });
   const producedIds = [...new Set(recipes.map((r) => r.productionItemId).filter((x): x is string => !!x))];
@@ -1169,11 +1168,7 @@ async function soldFoodCost(items: CogsItem[]) {
     const id = r.ingredientId ?? r.productionItemId;
     if (!id) continue;
     if (r.ingredient) priceById.set(id, Number(r.ingredient.purchasePrice ?? 0));
-    const conversions = (r.usageUnit?.conversionsFrom ?? []).map((c) => ({ toUnitId: c.toUnitId, factor: Number(c.factor) }));
-    costed.push({
-      menuItemId: r.menuItemId, variantId: r.variantId, ingredientId: id,
-      qtyPerUnit: r.ingredient ? qtyInPricedUnit(Number(r.qtyPerUnit), r.usageUnitId, r.ingredient.unitId, conversions) : Number(r.qtyPerUnit),
-    });
+    costed.push({ menuItemId: r.menuItemId, variantId: r.variantId, ingredientId: id, qtyPerUnit: Number(r.qtyPerUnit) });
   }
   const withRecipe = new Set(recipes.map((r) => r.menuItemId));
   const missing = menuItemIds.filter((id) => !withRecipe.has(id));
