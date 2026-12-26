@@ -16,6 +16,7 @@ import {
   parseTimeOfDay, isWithinTimeOfDay, splitOrderTotalByLine,
   type CogsRecipe, type CogsItem,
 } from './reports.helpers.js';
+import { groupSales, menuMatrix, overviewChannel, salesByHour } from './overview.rules.js';
 import { breakEven, netProfitFigures } from './profit.rules.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from '../stock/autoExpiry.js';
@@ -1147,7 +1148,7 @@ export const getTopItems = asyncHandler(async (req: Request, res: Response) => {
 /** Recipe cost of everything sold: ingredients at their price, produced items at the cost of their latest batch. */
 async function soldFoodCost(items: CogsItem[]) {
   const menuItemIds = [...new Set(items.map((i) => i.menuItemId).filter((x): x is string => !!x))];
-  if (menuItemIds.length === 0) return { cogs: 0, noRecipe: [] as string[] };
+  if (menuItemIds.length === 0) return { cogs: 0, costOf: () => 0, noRecipeIds: new Set<string>(), noRecipe: [] as string[] };
   const recipes = await prisma.foodRecipe.findMany({
     where: { menuItemId: { in: menuItemIds } },
     select: {
@@ -1173,7 +1174,8 @@ async function soldFoodCost(items: CogsItem[]) {
   const withRecipe = new Set(recipes.map((r) => r.menuItemId));
   const missing = menuItemIds.filter((id) => !withRecipe.has(id));
   const names = missing.length === 0 ? [] : await prisma.foodMenuItem.findMany({ where: { id: { in: missing } }, select: { name: true }, orderBy: { name: 'asc' } });
-  return { cogs: computeCogs(items, costed, priceById), noRecipe: names.map((n) => n.name) };
+  const costOf = (item: CogsItem) => computeCogs([item], costed, priceById);
+  return { cogs: computeCogs(items, costed, priceById), costOf, noRecipeIds: new Set(missing), noRecipe: names.map((n) => n.name) };
 }
 
 /** Everything behind the bottom line for whole PKT days `from`..`to`. */
@@ -1187,10 +1189,13 @@ async function loadProfit(from: string, to: string, outletId: string | undefined
   const [orders, expenseRows, wasteRows, purchaseRows, counts, settlements, payouts] = await Promise.all([
     prisma.order.findMany({
       where: { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true },
-      select: { total: true, tax: true, items: { where: { status: { not: 'cancelled' } }, select: { menuItemId: true, variantId: true, qty: true } } },
+      select: {
+        total: true, tax: true, type: true, createdAt: true,
+        items: { where: { status: { not: 'cancelled' } }, select: { menuItemId: true, variantId: true, qty: true, price: true, discount: true, name: true } },
+      },
     }),
     prisma.expense.findMany({ where: { ...branch, date: on }, select: { amount: true, category: true } }),
-    prisma.wasteRecord.findMany({ where: { ...branch, date: at }, select: { cost: true, reason: true } }),
+    prisma.wasteRecord.findMany({ where: { ...branch, date: at }, select: { cost: true, reason: true, itemName: true } }),
     prisma.purchase.findMany({ where: { ...branch, date: on, status: { not: 'pending' } }, select: { total: true } }),
     prisma.stockTake.aggregate({ where: { ...branch, status: 'completed', completedAt: at }, _sum: { totalVarianceValue: true } }),
     // Only the hand-over in Cash Hub: the register closing counts the same cash once before it.
@@ -1199,7 +1204,7 @@ async function loadProfit(from: string, to: string, outletId: string | undefined
     prisma.paymentLog.aggregate({ where: { paidAt: at, ...(outletId ? { employee: { outletId } } : {}) }, _sum: { finalPay: true } }),
   ]);
 
-  const { cogs, noRecipe } = await soldFoodCost(orders.flatMap((o) => o.items));
+  const { cogs, costOf, noRecipeIds, noRecipe } = await soldFoodCost(orders.flatMap((o) => o.items));
   const figures = netProfitFigures({
     grossSales: orders.reduce((s, o) => s + Number(o.total), 0),
     tax: orders.reduce((s, o) => s + Number(o.tax), 0),
@@ -1210,7 +1215,7 @@ async function loadProfit(from: string, to: string, outletId: string | undefined
     expenses: expenseRows.reduce((s, e) => s + Number(e.amount), 0),
     salaries: Number(payouts._sum.finalPay ?? 0),
   });
-  return { figures, orders: orders.length, noRecipe, expenseRows, wasteRows, purchaseRows };
+  return { figures, orders: orders.length, sold: orders, costOf, noRecipeIds, noRecipe, expenseRows, wasteRows, purchaseRows };
 }
 
 const byName = (rows: { name: string; value: number }[]) => {
@@ -1267,6 +1272,67 @@ export const getNetProfit = asyncHandler(async (req: Request, res: Response) => 
       breakEven: month && { from: firstDay, to: lastDay, ...breakEven(month.figures, month.orders, BREAK_EVEN_DAYS) },
     })
   );
+});
+
+/** What the branch has in stock now, at the ingredients' prices. */
+async function stockNow(outletId: string | undefined) {
+  const rows = await prisma.warehouseStock.findMany({
+    where: { ingredient: { status: 'active' }, warehouse: { isActive: true, ...(outletId ? { outletId } : {}) } },
+    select: { currentStock: true, lowStockLevel: true, ingredient: { select: { purchasePrice: true } } },
+  });
+  const left = rows.map((r) => ({ qty: Number(r.currentStock), low: Number(r.lowStockLevel), price: Number(r.ingredient.purchasePrice ?? 0) }));
+  // Without a low level nobody asked to be told about that item (the same rule as the low stock alert).
+  const watched = left.filter((r) => r.low > 0 && r.qty <= r.low);
+  return {
+    value: Math.round(left.reduce((s, r) => s + Math.max(0, r.qty) * r.price, 0)),
+    low: watched.filter((r) => r.qty > 0).length,
+    out: watched.filter((r) => r.qty <= 0).length,
+  };
+}
+
+/**
+ * GET /api/reports/overview?from&to&beforeFrom&beforeTo — the whole Business overview page in one answer.
+ * Every figure comes from the same orders as Net Profit, without GST, so the page can't disagree with it.
+ */
+export const getOverview = asyncHandler(async (req: Request, res: Response) => {
+  const { outletId } = getParams(req);
+  const { from, to, beforeFrom, beforeTo } = req.query as Record<string, string>;
+  parseDateRange(beforeFrom, beforeTo); // refuses a missing or broken date
+  const [now, before, stock] = await Promise.all([
+    loadProfit(from, to, outletId), loadProfit(beforeFrom, beforeTo, outletId), stockNow(outletId),
+  ]);
+
+  const ids = [...new Set(now.sold.flatMap((o) => o.items.map((i) => i.menuItemId)).filter((x): x is string => !!x))];
+  const dishes = new Map((await prisma.foodMenuItem.findMany({
+    where: { id: { in: ids } }, select: { id: true, name: true, category: { select: { id: true, name: true } } },
+  })).map((d) => [d.id, d]));
+
+  const lines = now.sold.flatMap((o) => {
+    const shares = splitOrderTotalByLine(Number(o.total) - Number(o.tax), o.items.map((i) => Number(i.price) * i.qty - Number(i.discount ?? 0)));
+    return o.items.map((i, n) => ({ dish: i.menuItemId ? dishes.get(i.menuItemId) : undefined, name: i.name, qty: i.qty, sale: shares[n], cost: now.costOf(i) }));
+  });
+  const items = groupSales(lines.map((l) => ({ ...l, key: l.dish?.id ?? l.name, name: l.dish?.name ?? l.name })));
+  const categories = groupSales(lines.map((l) => ({ ...l, key: l.dish?.category?.id ?? 'other', name: l.dish?.category?.name ?? 'Other' })));
+  const channels = groupSales(now.sold.map((o) => {
+    const name = overviewChannel(displayOrderType(String(o.type)));
+    return { key: name, name, qty: 1, sale: Number(o.total) - Number(o.tax), cost: o.items.reduce((s, i) => s + now.costOf(i), 0) };
+  }));
+  // Without a recipe the food cost is unknown, not 0: such a dish would always look like the best earner.
+  const known = (key: string) => !now.noRecipeIds.has(key);
+  const show = ({ key, name, qty, sale, sharePct, profitPct }: (typeof items)[number]) => ({ key, name, qty, sale, sharePct, profitPct: known(key) ? profitPct : null });
+
+  res.json(ApiResponse.success({
+    now: { orders: now.orders, ...now.figures },
+    before: { orders: before.orders, ...before.figures },
+    hours: salesByHour(now.sold.map((o) => ({ createdAt: o.createdAt, sale: Number(o.total) - Number(o.tax) }))),
+    channels: channels.map(show),
+    categories: categories.map(show),
+    items: items.slice(0, 8).map(show),
+    menu: menuMatrix(items.filter((i) => dishes.has(i.key) && known(i.key))),
+    noRecipe: now.noRecipe,
+    stock,
+    waste: byName(now.wasteRows.map((w) => ({ name: w.itemName ?? 'Item', value: Number(w.cost ?? 0) }))).slice(0, 5),
+  }));
 });
 
 /**

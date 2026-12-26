@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 56 `*.test.ts` files (734 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 57 `*.test.ts` files (741 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1132,3 +1132,11 @@ Sales − GST − food cost − food loss − missing stock − cash short − e
   a refusal reopens it. Every action is its own `FeedbackAction` row: that is the log, never overwrite one.
 - Staff page `/feedback` (permission `crm`), alert kind `complaint` (Admin, Manager). The money given is shown there and is **not** in Net Profit: a till refund already shows as cash short, a free item's food as food cost.
 - Not built: dine-in and POS feedback, photos, video, voice notes, scratch card, lucky draw.
+
+## Business overview page (2026-12-26)
+- Staff page `/business-overview` (permission `reports`), one call: `GET /reports/overview?from&to&beforeFrom&beforeTo`. It is built on `loadProfit`, the Net Profit loader, so both always agree. **Every figure is without GST**; the older
+  Dashboard sections still include it, so their sales are higher.
+- Groupings: backend `reports/overview.rules.ts` (tested). The day starts at 6 AM. Self Order counts as dine in. Menu check = Kasavana and Smith: popular at 70% of an even share of plates, earns well at the average profit of a plate.
+- A dish without a recipe has an unknown food cost, not 0: its profit shows as a dash and it stays out of the menu check.
+- "Today" is set against the same weekday last week, "Last 7 days" against the 7 before (`lib/comparePeriods.ts`). Labour cost is the salary paid in those days.
+- Left out on purpose: industry prices, effect of a price rise on sales (no data for either), stock forecast (needs a few months of real sales).
