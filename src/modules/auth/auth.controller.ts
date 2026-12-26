@@ -13,6 +13,10 @@ import { ApiError } from '../../utils/ApiError.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import type { JwtPayload } from '../../types/index.js';
 import { logActivity } from '../users/user.activity.js';
+import { getIO } from '../../socket.js';
+import { mailReady, sendResetCode } from '../../utils/mail.js';
+import { challengeEmail, checkChallenge, createChallenge, makeResetCode, RESET_CODE_TTL_MS } from '../website/website.passwordReset.js';
+import { isPasswordStep, issuedAfter, passwordStepUser, signPasswordStep } from './auth.password.js';
 import { suspendUnusedAccounts, UNUSED_DAYS } from '../users/user.unused.js';
 import type { Prisma } from '@prisma/client';
 import { callerAddress } from '../network/network.rules.js';
@@ -97,6 +101,18 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
     throw ApiError.unauthorized(`This account was suspended because it was not used for ${UNUSED_DAYS} days. Ask an Admin to reactivate it.`);
   }
 
+  if (user.mustChangePassword) {
+    if (!req.body.setPassword) {
+      throw ApiError.forbidden('Choose your own password first: sign in once to the Ovenisto staff website, then come back here.');
+    }
+    res.json(ApiResponse.success({ passwordStep: true, challenge: signPasswordStep(user) }));
+    return;
+  }
+  await continueSignIn(req, res, user);
+});
+
+/** After the password: the authenticator step for Super Admin and Admin, a session for everyone else. */
+async function continueSignIn(req: Request, res: Response, user: SessionUser) {
   if (needsTwoFactor(user.role)) {
     const enrolled = await prisma.userTwoFactor.findUnique({ where: { userId: user.id }, select: { userId: true } });
     if (enrolled) {
@@ -114,6 +130,81 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
   const offNetwork = await isOffNetwork({ role: mapRole(user.role), outletId: user.outletId }, callerAddress(req.headers, req.ip));
   const session = await startSession(user, offNetwork ? 'Signed in away from the branch Wi-Fi (schedule and leave only)' : undefined);
   res.json(ApiResponse.success({ ...session, user: { ...session.user, offNetwork } }, 'Login successful'));
+}
+
+/** Everywhere the person is signed in, over: HTTP sessions by their age, open sockets now. */
+const passwordSet = (hash: string) => ({ passwordHash: hash, mustChangePassword: false, passwordChangedAt: new Date() });
+const dropSockets = (userId: string) => getIO()?.in(`user:${userId}`).disconnectSockets(true);
+
+/**
+ * POST /api/auth/login/password
+ * First sign-in with the password an Admin gave: the person chooses their own, then the sign-in goes on.
+ */
+export const setFirstPassword = asyncHandler(async (req: Request, res: Response) => {
+  const { challenge, password } = req.body as { challenge: string; password: string };
+  const id = passwordStepUser(challenge);
+  const user = id && await prisma.user.findUnique({ where: { id }, include: { outlet: { select: { id: true, name: true, code: true } } } });
+  if (!user || user.status !== 'active' || !user.mustChangePassword || !isPasswordStep(challenge, user)) {
+    throw ApiError.badRequest('This sign-in took too long. Enter your temporary password again.');
+  }
+  if (await bcrypt.compare(password, user.passwordHash)) throw ApiError.badRequest('Choose a password different from the one you were given');
+  const data = passwordSet(await bcrypt.hash(password, 10));
+  // Only while the temporary one still stands: a second tap, or an Admin giving a new one meanwhile, changes nothing.
+  const { count } = await prisma.user.updateMany({ where: { id: user.id, passwordHash: user.passwordHash }, data });
+  if (count === 0) throw ApiError.badRequest('This sign-in took too long. Enter your temporary password again.');
+  await logActivity(prisma, {
+    outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'password_changed',
+    targetUserId: user.id, targetName: user.name, summary: 'Chose their own password',
+  });
+  dropSockets(user.id);
+  await continueSignIn(req, res, { ...user, ...data });
+});
+
+const staffReset = () => `${env.JWT_SECRET}:staff-password-reset`;
+const WRONG_CODE = 'That code is wrong or has expired. Ask for a new one.';
+// One code per email a minute; in memory is enough, it only slows down repeats.
+const codeSentAt = new Map<string, number>();
+
+/**
+ * POST /api/auth/forgot
+ * Emails a 6-digit code. The answer never tells whether the email has an account, so the email is not waited for either.
+ */
+export const forgotPassword = asyncHandler(async (req: Request, res: Response) => {
+  const email = (req.body.email as string).toLowerCase();
+  if (!mailReady() && env.NODE_ENV === 'production') {
+    throw new ApiError('Password reset by email is not set up yet. Ask your Admin for a new password.', 503);
+  }
+  const now = Date.now();
+  if (now - (codeSentAt.get(email) ?? 0) < 60_000) throw ApiError.tooManyRequests('Please wait a minute before asking for another code.');
+  if (codeSentAt.size > 5000) codeSentAt.clear();
+  codeSentAt.set(email, now);
+
+  const user = await prisma.user.findUnique({ where: { email }, select: { status: true, passwordHash: true } });
+  const active = user?.status === 'active';
+  const code = makeResetCode();
+  // The hash is part of the signature, so a used code stops working.
+  const challenge = createChallenge(staffReset(), email, code, active ? user.passwordHash : '', now);
+  if (active) sendResetCode(email, code, 'in the staff app').catch((err) => console.error('[password-reset] email failed:', err));
+  res.json(ApiResponse.success({ challenge, expiresInMinutes: RESET_CODE_TTL_MS / 60000 }));
+});
+
+/** POST /api/auth/forgot/reset: the emailed code and a new password. */
+export const resetForgotten = asyncHandler(async (req: Request, res: Response) => {
+  const { challenge, code, password } = req.body as { challenge: string; code: string; password: string };
+  const email = challengeEmail(challenge, Date.now());
+  const user = email ? await prisma.user.findUnique({ where: { email } }) : null;
+  if (!user || user.status !== 'active' || !checkChallenge(staffReset(), challenge, code, user.passwordHash, Date.now())) {
+    throw ApiError.badRequest(WRONG_CODE);
+  }
+  const data = passwordSet(await bcrypt.hash(password, 10));
+  const { count } = await prisma.user.updateMany({ where: { id: user.id, passwordHash: user.passwordHash }, data });
+  if (count === 0) throw ApiError.badRequest(WRONG_CODE);
+  await logActivity(prisma, {
+    outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'password_reset',
+    targetUserId: user.id, targetName: user.name, summary: 'Reset a forgotten password by email',
+  });
+  dropSockets(user.id);
+  res.json(ApiResponse.success({ reset: true }, 'Password changed. Sign in with the new one.'));
 });
 
 type SessionUser = Prisma.UserGetPayload<{ include: { outlet: { select: { id: true; name: true; code: true } } } }>;
@@ -297,7 +388,7 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
 
   const user = await prisma.user.findUnique({
     where: { id: req.user!.id },
-    select: { passwordHash: true },
+    select: { id: true, name: true, email: true, role: true, outletId: true, passwordHash: true },
   });
 
   if (!user) {
@@ -309,13 +400,18 @@ export const changePassword = asyncHandler(async (req: Request, res: Response) =
     throw ApiError.badRequest('Current password is incorrect');
   }
 
-  const newHash = await bcrypt.hash(newPassword, 10);
-  await prisma.user.update({
-    where: { id: req.user!.id },
-    data: { passwordHash: newHash },
+  await prisma.user.update({ where: { id: user.id }, data: passwordSet(await bcrypt.hash(newPassword, 10)) });
+  await logActivity(prisma, {
+    outletId: user.outletId, actorId: user.id, actorName: user.name, action: 'password_changed',
+    targetUserId: user.id, targetName: user.name, summary: 'Changed their password',
   });
+  dropSockets(user.id);
 
-  res.json(ApiResponse.success(null, 'Password changed successfully'));
+  // Every other device is signed out; this one goes on with these.
+  res.json(ApiResponse.success({
+    accessToken: generateAccessToken(user.id, user.email, mapRole(user.role), user.outletId),
+    refreshToken: generateRefreshToken(user.id),
+  }, 'Password changed successfully'));
 });
 
 /**
@@ -343,9 +439,9 @@ export const refreshAccessToken = asyncHandler(async (req: Request, res: Respons
     throw ApiError.badRequest('Refresh token is required');
   }
 
-  let decoded: { userId: string; type: string };
+  let decoded: { userId: string; type: string; iat?: number };
   try {
-    decoded = jwt.verify(refreshToken, env.JWT_SECRET) as { userId: string; type: string };
+    decoded = jwt.verify(refreshToken, env.JWT_SECRET) as { userId: string; type: string; iat?: number };
   } catch {
     throw ApiError.unauthorized('Invalid or expired refresh token');
   }
@@ -356,10 +452,10 @@ export const refreshAccessToken = asyncHandler(async (req: Request, res: Respons
 
   const user = await prisma.user.findUnique({
     where: { id: decoded.userId },
-    select: { id: true, email: true, role: true, outletId: true, status: true },
+    select: { id: true, email: true, role: true, outletId: true, status: true, passwordChangedAt: true },
   });
 
-  if (!user || user.status !== 'active') {
+  if (!user || user.status !== 'active' || !issuedAfter(decoded.iat, user.passwordChangedAt)) {
     throw ApiError.unauthorized('User not found or deactivated');
   }
 

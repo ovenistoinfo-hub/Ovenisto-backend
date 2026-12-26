@@ -30,6 +30,6 @@ USER appuser
 # Expose API port
 EXPOSE 3001
 
-# Schema sync runs once per deploy as Railway's preDeployCommand (railway.json), not here: with
+# Schema sync runs once per deploy as Railway's pre-deploy command (service settings), not here: with
 # Serverless on, this command runs again on every wake from sleep and `db push` would slow each one.
 CMD ["node", "dist/index.js"]

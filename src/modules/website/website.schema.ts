@@ -23,6 +23,8 @@ export const quoteCartSchema = z.object({
   customerPhone: z.string().trim().max(20).optional(),
   // Loyalty points to spend (whole hundreds). Needs a phone-verified sign-in; the server prices and checks them.
   redeemPoints: z.number().int().min(0).max(1_000_000).optional(),
+  // A free item for points (one of the branch's rewards), instead of any other discount.
+  rewardId: z.string().uuid().optional(),
 });
 
 export const createOrderSchema = quoteCartSchema.extend({

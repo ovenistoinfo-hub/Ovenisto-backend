@@ -1,7 +1,8 @@
 import { PrismaClient } from '@prisma/client';
 import { WebsiteOrderType, WebsiteBookingType, WebsiteConfig, computeDeliveryFee, advanceBlock, firstOrderDiscountAmount, firstOrderLabel } from './website.helpers.js';
 import { getActiveOutlet, getOutletSettings, isFirstWebsiteOrder, findLoyaltyCustomerId } from './website.service.js';
-import { getCustomerLoyalty, loadCustomerTier, planRedemption } from '../loyalty/loyalty.service.js';
+import { rewardBlock } from '../loyalty/loyalty.helpers.js';
+import { type RewardView, getCustomerLoyalty, loadCustomerTier, planRedemption, planReward } from '../loyalty/loyalty.service.js';
 import { maxRedeemablePoints } from '../loyalty/loyalty.helpers.js';
 import { readWebsiteConfig, isAcceptingOrders } from './website.helpers.js';
 import { loadBranchMealTypes, assertServedAt } from '../menu/mealTimes.js';
@@ -22,14 +23,21 @@ function round2(num: number): number {
 // ends the message. Deal lines are not meal-checked (a deal has its own days/time window).
 // `advance`: refuse a dish that must be ordered N hours ahead unless `bookingMs` (null = now) is far enough off.
 // `firstOrder`: the signed-in customer, for the branch's first-order offer (orders only, never bookings).
-export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: string, orderType: WebsiteBookingType, items: any[], dealCode?: string | null, checkStock?: boolean, stockHint?: string, servedAt?: { minute: number; hint: string }, advance?: { bookingMs: number | null; hint: string }, firstOrder?: { uid?: string | null; phone?: string | null }, verifiedPhone?: string | null, redeemPoints?: number, preview?: boolean }) {
-  const { outletId, orderType, items, dealCode, checkStock = true, stockHint = '', servedAt, advance, firstOrder, verifiedPhone, redeemPoints } = req;
+export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: string, orderType: WebsiteBookingType, items: any[], dealCode?: string | null, checkStock?: boolean, stockHint?: string, servedAt?: { minute: number; hint: string }, advance?: { bookingMs: number | null; hint: string }, firstOrder?: { uid?: string | null; phone?: string | null }, verifiedPhone?: string | null, redeemPoints?: number, rewardId?: string, preview?: boolean }) {
+  const { outletId, orderType, dealCode, checkStock = true, stockHint = '', servedAt, advance, firstOrder, verifiedPhone, redeemPoints, rewardId } = req;
 
   const outlet = await getActiveOutlet(outletId);
   const settings = await getOutletSettings(outlet.id);
   const config = readWebsiteConfig(settings?.websiteConfig);
   const taxRate = settings?.taxRate != null ? Number(settings.taxRate) : 16;
   const acceptingOrders = isAcceptingOrders({ outletActive: outlet.isActive, onlineOrders: settings?.onlineOrders ?? true, config });
+
+  // Loyalty tier, points and rewards: from the SMS-verified phone only (see findLoyaltyCustomerId).
+  const loyaltyCustomerId = await findLoyaltyCustomerId(prisma, verifiedPhone);
+  if (rewardId && !loyaltyCustomerId) throw ApiError.badRequest('Sign in with your phone number to use a free reward');
+  // The free dish joins the cart as a plain line, so it passes the same stock, time and availability checks.
+  const reward = rewardId && loyaltyCustomerId ? await planReward(loyaltyCustomerId, outlet.id, rewardId) : null;
+  const items = reward ? [...req.items, reward.line] : req.items;
 
   // Stock: name the sold-out dish first; validateOrderStock's per-ingredient message is meant for staff.
   if (checkStock !== false) {
@@ -43,8 +51,6 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
     }
   }
 
-  // Loyalty tier for member-only deals: from the SMS-verified phone only (see findLoyaltyCustomerId).
-  const loyaltyCustomerId = await findLoyaltyCustomerId(prisma, verifiedPhone);
   const customerTier = await loadCustomerTier(loyaltyCustomerId, outlet.id);
   const dealContext = {
     website: true,
@@ -89,7 +95,8 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
 
       let pricingSource = dbItem;
       const variant = reqItem.variantId ? dbItem.variants.find(v => v.id === reqItem.variantId) : undefined;
-      const computedName = `${dbItem.name}${variant ? ` (${variant.name})` : ''}`;
+      const isReward = reqItem === reward?.line;
+      const computedName = isReward ? reqItem.name : `${dbItem.name}${variant ? ` (${variant.name})` : ''}`;
 
       if (reqItem.variantId) {
         if (!variant) {
@@ -98,7 +105,7 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
         pricingSource = variant as any;
       }
 
-      let unitPrice = resolveChannelPrice(parsePrices(pricingSource), orderType);
+      let unitPrice = isReward ? 0 : resolveChannelPrice(parsePrices(pricingSource), orderType);
       
       const reqModIds = reqItem.modifierIds || [];
       const appliedModifiers: string[] = [];
@@ -204,14 +211,19 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
 
   const subtotal = round2(keyedItemsData.reduce((sum, item) => sum + (item.price * item.qty) - item.discount, 0));
   
-  const orderDiscount = hasLineDeal ? null : await resolveOrderDiscount(prisma, { enteredCode: dealCode, orderType, subtotal, customerTier, ...dealContext, lines: keyedItemsData.map((i) => ({ menuItemId: i.menuItemId, amount: i.price * i.qty - i.discount })) });
+  if (reward) {
+    const blocked = rewardBlock({ paidItems: subtotal, hasDeal: hasLineDeal, hasCode: Boolean(dealCode), pointsUsed: redeemPoints ?? 0, discount: 0 });
+    if (blocked) throw ApiError.badRequest(blocked);
+  }
+  // A free reward is the order's one discount: no Minimum Spend deal and no first-order offer beside it.
+  const orderDiscount = hasLineDeal || reward ? null : await resolveOrderDiscount(prisma, { enteredCode: dealCode, orderType, subtotal, customerTier, ...dealContext, lines: keyedItemsData.map((i) => ({ menuItemId: i.menuItemId, amount: i.price * i.qty - i.discount })) });
   let discount = orderDiscount?.amount ?? 0;
   let appliedDeal = orderDiscount ? { dealId: orderDiscount.dealId as string | null, code: orderDiscount.code, dealName: orderDiscount.dealName } : null;
 
   // The branch's first-order offer: never with a line deal or a typed promo code, and it replaces an
   // automatic Minimum Spend deal only when it is bigger (one discount per order).
   const offer = config.firstOrderDiscount;
-  if (offer.enabled && firstOrder?.uid && !hasLineDeal && !dealCode) {
+  if (offer.enabled && firstOrder?.uid && !hasLineDeal && !dealCode && !reward) {
     const amount = firstOrderDiscountAmount(subtotal, offer.percent);
     if (amount > discount && await isFirstWebsiteOrder(prisma, { uid: firstOrder.uid, phone: firstOrder.phone })) {
       discount = amount;
@@ -220,14 +232,14 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
   }
   // Loyalty points: one more discount on the food, for the SMS-verified customer only, never beside a line deal
   // (one discount per order). Asked for = a quote/order that passes redeemPoints (reservations don't).
-  let pointsUsed = 0;
+  let pointsUsed = reward?.points ?? 0;
   let pointsDiscount = 0;
-  let loyalty: { tier: string; availablePoints: number; maxPoints: number; redeemRupeesPer100: number; minRedeemPoints: number } | null = null;
+  let loyalty: { tier: string; availablePoints: number; maxPoints: number; redeemRupeesPer100: number; minRedeemPoints: number; rewards: RewardView[] } | null = null;
   if (redeemPoints !== undefined && loyaltyCustomerId) {
     const info = await getCustomerLoyalty(loyaltyCustomerId, outlet.id);
     if (info.enabled) {
       const base = round2(subtotal - discount);
-      loyalty = hasLineDeal ? null : { tier: info.tier, availablePoints: info.availablePoints, maxPoints: maxRedeemablePoints(info.availablePoints, base, info), redeemRupeesPer100: info.redeemRupeesPer100, minRedeemPoints: info.minRedeemPoints };
+      loyalty = hasLineDeal ? null : { tier: info.tier, availablePoints: info.availablePoints, maxPoints: maxRedeemablePoints(info.availablePoints, base, info), redeemRupeesPer100: info.redeemRupeesPer100, minRedeemPoints: info.minRedeemPoints, rewards: info.rewards };
       if (redeemPoints > 0) {
         if (hasLineDeal) throw ApiError.badRequest('Points cannot be used on an order that already has a deal applied');
         const plan = await planRedemption(loyaltyCustomerId, outlet.id, redeemPoints, base);

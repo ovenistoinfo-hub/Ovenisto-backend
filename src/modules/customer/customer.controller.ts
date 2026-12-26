@@ -135,8 +135,16 @@ export const getCustomer = asyncHandler(async (req: Request, res: Response) => {
   }));
 });
 
+/** Corporate opens corporate deals, so staff who only sell can't hand it out. */
+const assertMaySetCorporate = (req: Request): void => {
+  if (!['Super Admin', 'Admin', 'Manager'].includes(req.user?.role ?? '')) {
+    throw ApiError.forbidden('Only a Manager or Admin can change who is a Corporate customer');
+  }
+};
+
 export const createCustomer = asyncHandler(async (req: Request, res: Response) => {
   const { name, phone, email, address, customerType } = req.body;
+  if (customerType === 'corporate') assertMaySetCorporate(req);
   if (!name) throw new ApiError('Name is required', 400);
 
   const formattedPhone = phone ? validateAndFormatPhone(phone, false) : null;
@@ -195,6 +203,10 @@ export const createCustomer = asyncHandler(async (req: Request, res: Response) =
 export const updateCustomer = asyncHandler(async (req: Request, res: Response) => {
   const { name, phone, email, address, customerType } = req.body;
   const formattedPhone = phone !== undefined ? (phone ? validateAndFormatPhone(phone, false) : null) : undefined;
+  if (customerType !== undefined) {
+    const current = await prisma.customer.findUnique({ where: { id: req.params.id }, select: { customerType: true } });
+    if (current && (current.customerType === 'corporate') !== (customerType === 'corporate')) assertMaySetCorporate(req);
+  }
   const c = await prisma.customer.update({
     where: { id: req.params.id },
     data: {

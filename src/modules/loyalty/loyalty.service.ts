@@ -1,8 +1,12 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import {
-  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, countByTier, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
+  DEFAULT_LOYALTY_CONFIG, FREE_REWARD_SUFFIX, LoyaltyConfig, Reward, countByTier, maxRedeemablePoints, pointsForOrder, readRewards, readTiers, rupeesForPoints, tierFor,
 } from './loyalty.helpers.js';
+
+/** Transactions that add points a customer earned (they decide the tier); a refund only gives spent ones back. */
+const EARNING = ['earn', 'feedback'];
 
 export async function loadLoyaltyConfig(outletId: string | null): Promise<LoyaltyConfig> {
   if (!outletId) return DEFAULT_LOYALTY_CONFIG;
@@ -16,6 +20,42 @@ export async function loadLoyaltyConfig(outletId: string | null): Promise<Loyalt
     minRedeemPoints: row.minRedeemPoints,
     maxRedeemPercent: row.maxRedeemPercent,
     tiers: readTiers(row.tiers),
+    rewards: readRewards(row.rewards),
+  };
+}
+
+export interface RewardView extends Reward {
+  name: string;
+  image: string | null;
+}
+
+/** Rewards with their dish names. A dish that was removed, switched off or lost that size is left out. */
+export async function describeRewards(rewards: Reward[]): Promise<RewardView[]> {
+  if (rewards.length === 0) return [];
+  const dishes = await prisma.foodMenuItem.findMany({
+    where: { id: { in: rewards.map((r) => r.menuItemId) }, available: true },
+    select: { id: true, name: true, image: true, variants: { select: { id: true, name: true } } },
+  });
+  return rewards.flatMap((r) => {
+    const dish = dishes.find((d) => d.id === r.menuItemId);
+    const size = dish?.variants.find((v) => v.id === r.variantId);
+    if (!dish || (dish.variants.length > 0 && !size)) return [];
+    return [{ ...r, name: size ? `${dish.name} (${size.name})` : dish.name, image: dish.image }];
+  });
+}
+
+/** Checks that the customer can have this reward and returns the points it costs and its Rs. 0 order line. Throws a 400 with the reason. */
+export async function planReward(customerId: string, outletId: string | null, rewardId: string) {
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) throw ApiError.badRequest('Loyalty points are not switched on at this branch');
+  const [reward] = await describeRewards(cfg.rewards.filter((r) => r.id === rewardId));
+  if (!reward) throw ApiError.badRequest('This reward is no longer available');
+  const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { availablePoints: true } });
+  const available = member?.availablePoints ?? 0;
+  if (reward.points > available) throw ApiError.badRequest(`"${reward.name}" needs ${reward.points} points. This customer has ${available}`);
+  return {
+    points: reward.points,
+    line: { menuItemId: reward.menuItemId, variantId: reward.variantId, name: `${reward.name}${FREE_REWARD_SUFFIX}`, price: 0, qty: 1, discount: 0 },
   };
 }
 
@@ -28,7 +68,7 @@ const twelveMonthsAgo = (): Date => {
 /** Points earned in the last 12 months: what decides the tier (spending points never lowers it). */
 export async function pointsEarnedLast12Months(memberId: string): Promise<number> {
   const agg = await prisma.loyaltyTransaction.aggregate({
-    where: { memberId, type: 'earn', date: { gte: twelveMonthsAgo() } },
+    where: { memberId, type: { in: EARNING }, date: { gte: twelveMonthsAgo() } },
     _sum: { points: true },
   });
   return agg._sum.points ?? 0;
@@ -79,6 +119,20 @@ export async function awardPointsForOrder(orderId: string): Promise<void> {
   }
 }
 
+/**
+ * Points for rating an order, once per order. Call inside the transaction that saves the feedback: the unique
+ * [orderId, type] makes a repeat fail, and both are undone together.
+ */
+export async function giveFeedbackPoints(tx: Prisma.TransactionClient, order: { id: string; orderNumber: string; customerId: string }, points: number): Promise<void> {
+  const customer = await tx.customer.findUnique({ where: { id: order.customerId }, select: { phone: true } });
+  const member = await tx.loyaltyMember.upsert({
+    where: { customerId: order.customerId },
+    create: { customerId: order.customerId, phone: customer?.phone ?? null, totalPoints: points, availablePoints: points },
+    update: { totalPoints: { increment: points }, availablePoints: { increment: points } },
+  });
+  await tx.loyaltyTransaction.create({ data: { memberId: member.id, type: 'feedback', points, orderId: order.id, description: `Feedback on order ${order.orderNumber}` } });
+}
+
 /** A customer's points summary, read with the branch's rules. */
 export async function getCustomerLoyalty(customerId: string, outletId: string | null) {
   const cfg = await loadLoyaltyConfig(outletId);
@@ -97,6 +151,7 @@ export async function getCustomerLoyalty(customerId: string, outletId: string | 
     redeemRupeesPer100: cfg.redeemRupeesPer100,
     minRedeemPoints: cfg.minRedeemPoints,
     maxRedeemPercent: cfg.maxRedeemPercent,
+    rewards: cfg.enabled ? await describeRewards(cfg.rewards) : [],
   };
 }
 
@@ -174,7 +229,7 @@ async function earnedLast12MonthsById(memberIds: string[]): Promise<Map<string, 
   if (memberIds.length === 0) return new Map();
   const rows = await prisma.loyaltyTransaction.groupBy({
     by: ['memberId'],
-    where: { memberId: { in: memberIds }, type: 'earn', date: { gte: twelveMonthsAgo() } },
+    where: { memberId: { in: memberIds }, type: { in: EARNING }, date: { gte: twelveMonthsAgo() } },
     _sum: { points: true },
   });
   return new Map(rows.map((r) => [r.memberId, r._sum.points ?? 0]));
@@ -205,5 +260,5 @@ export async function loyaltyOverview(customerIds: string[], outletId: string | 
     _sum: { points: true },
   });
   const sum = (t: string) => txs.find((x) => x.type === t)?._sum.points ?? 0;
-  return { tiers, members: members.length, earned: sum('earn'), spent: sum('redeem') - sum('refund') };
+  return { tiers, members: members.length, earned: EARNING.reduce((s, t) => s + sum(t), 0), spent: sum('redeem') - sum('refund') };
 }

@@ -17,7 +17,7 @@ import { generateOrderNumber, mapOrderOut, validateOrderStock } from '../order/o
 import { emitSelfOrderTableEvent, clearSelfOrderTableState } from './self-order.socket.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../deals/deal.revalidate.js';
-import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
+import { createOrderWithinDealLimits, isRecordGroupDeal } from '../deals/deal.limits.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic, round2 } from '../deals/deal.pricing.js';
 import { buildPublicMenu } from '../menu/publicMenu.js';
 import { loadBranchMealTypes, assertServedAt } from '../menu/mealTimes.js';
@@ -141,7 +141,7 @@ export const getSelfOrderDeals = asyncHandler(async (req: Request, res: Response
   });
 
   const liveDeals = deals.filter(
-    (d) => isDealCurrentlyValid(d as any).valid && isDealAvailableForChannel(d as any, 'Dine In'),
+    (d) => isDealCurrentlyValid(d as any).valid && isDealAvailableForChannel(d as any, 'Dine In') && !isRecordGroupDeal(d.customerGroups),
   );
   res.json(ApiResponse.success(liveDeals.map((d) => mapDealOutPublic(d))));
 });
@@ -239,12 +239,14 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
     }
 
     const modifierNames: string[] = [];
+    const modifierIds: { modifierId: string; qty: number }[] = []; // what the kitchen's stock is taken by
     if (Array.isArray(item.modifierIds) && menuItem) {
       for (const modId of item.modifierIds) {
         const link = menuItem.modifiers.find((mm) => mm.modifier.id === modId);
         if (!link) throw ApiError.badRequest(`Selected extra for "${menuItem.name}" is no longer available`);
         unitPrice += Number(link.modifier.price);
         modifierNames.push(link.modifier.name);
+        modifierIds.push({ modifierId: modId, qty: 1 });
       }
     }
 
@@ -259,6 +261,7 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
       qty,
       discount: 0,
       modifiers: modifierNames,
+      modifierIds,
       notes: item.notes || null,
       dealId: null as string | null,
       dealName: null as string | null,
@@ -282,6 +285,7 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
         qty,
         discount,
         modifiers: [],
+        modifierIds: [],
         notes: null,
         dealId: item.dealId ?? null,
         dealName: item.dealName ?? null,

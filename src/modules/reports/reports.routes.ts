@@ -12,6 +12,7 @@ import {
   getSalesByPaymentMethod,
   getTopItems,
   getNetProfit,
+  getOverview,
   getDealsPerformance,
   getDealInsights,
   getSalesByStaff,
@@ -45,6 +46,7 @@ reportsRouter.get('/sales-by-category', authenticate, authorize(reportRoles), ge
 reportsRouter.get('/sales-by-payment-method', authenticate, authorize(reportRoles), getSalesByPaymentMethod);
 reportsRouter.get('/top-items', authenticate, authorize(reportRoles), getTopItems);
 reportsRouter.get('/net-profit', authenticate, authorize(reportRoles), getNetProfit);
+reportsRouter.get('/overview', authenticate, authorize(reportRoles), getOverview);
 reportsRouter.get('/deals-performance', authenticate, authorize(reportRoles), getDealsPerformance);
 reportsRouter.get('/deal-insights', authenticate, authorize(reportRoles), getDealInsights);
 reportsRouter.get('/sales-by-staff', authenticate, authorize(reportRoles), getSalesByStaff);

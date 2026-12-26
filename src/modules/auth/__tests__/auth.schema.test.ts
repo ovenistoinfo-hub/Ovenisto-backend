@@ -4,7 +4,7 @@ import { createUserSchema } from '../auth.schema.js';
 const base = {
   name: 'Ali',
   email: 'ali@ovenisto.com',
-  password: 'secret1',
+  password: 'secret-12',
   role: 'Waiter',
 };
 

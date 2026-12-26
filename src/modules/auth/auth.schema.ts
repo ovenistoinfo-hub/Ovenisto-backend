@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod';
+import { newPassword } from './auth.password.js';
 
 // ============================================
 // Auth Schemas
@@ -12,6 +13,16 @@ export const loginSchema = z.object({
   email: z.string().email('Invalid email format'),
   password: z.string().min(1, 'Password is required'),
   rememberMe: z.boolean().optional().default(false),
+  /** The client can show the "choose your own password" step. The rider app can't. */
+  setPassword: z.boolean().optional(),
+});
+
+export const loginPasswordSchema = z.object({ challenge: z.string().min(1).max(2000), password: newPassword });
+export const forgotSchema = z.object({ email: z.string().trim().email('Invalid email format').max(100) });
+export const forgotResetSchema = z.object({
+  challenge: z.string().min(1).max(2000),
+  code: z.string().trim().regex(/^\d{6}$/, 'Enter the 6-digit code'),
+  password: newPassword,
 });
 
 export const verifyLoginSchema = z.object({
@@ -32,10 +43,7 @@ export const updateProfileSchema = z.object({
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required'),
-  newPassword: z
-    .string()
-    .min(6, 'New password must be at least 6 characters')
-    .max(100),
+  newPassword,
 });
 
 export const setPinSchema = z.object({
@@ -75,7 +83,7 @@ export const createUserSchema = z
   .object({
     name: z.string().min(1, 'Name is required').max(100),
     email: z.string().email('Invalid email format').max(100),
-    password: z.string().min(6, 'Password must be at least 6 characters').max(100),
+    password: newPassword,
     phone: z.string().max(20).optional().nullable(),
     role: userRoleEnum,
     branch: z.string().max(100).optional().nullable(),
@@ -97,7 +105,7 @@ export const createUserSchema = z
 export const updateUserSchema = z.object({
   name: z.string().min(1).max(100).optional(),
   email: z.string().email().max(100).optional(),
-  password: z.string().min(6).max(100).optional(),
+  password: newPassword.optional(),
   phone: z.string().max(20).optional().nullable(),
   role: userRoleEnum.optional(),
   branch: z.string().max(100).optional().nullable(),

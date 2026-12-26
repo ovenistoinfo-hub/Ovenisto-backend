@@ -109,7 +109,7 @@ export const dealSchema = z
     maxUsesPerCustomer: z.coerce.number().int().min(1).optional().nullable(),
     usePeriod: z.enum(['day', 'month']).optional().nullable(),
     maxDiscount: z.coerce.number().positive('The discount cap must be greater than 0').optional().nullable(),
-    customerGroups: z.array(z.enum(['new', 'regular', 'vip', 'atRisk', 'lost'])).max(5).optional().default([]),
+    customerGroups: z.array(z.enum(['new', 'regular', 'vip', 'atRisk', 'lost', 'corporate', 'member'])).max(7).optional().default([]),
     availableWebsite: z.boolean().optional().default(true),
     priority: z.coerce.number().int().min(1).max(20).optional().default(5),
     excludedCategories: z.array(z.string().uuid()).optional().default([]),

@@ -4,6 +4,8 @@ import { getOutlets, getConfig, getMenu, getDeals, quoteCart, createWebsiteOrder
 import { requireWebsiteCustomer, optionalWebsiteCustomer } from './website.auth.js';
 import { validateRequest } from '../../middleware/validateRequest.js';
 import { quoteCartSchema, createOrderSchema, reservationSchema, quoteReservationSchema, suggestionSchema, eventInquirySchema, passwordResetRequestSchema, passwordResetVerifySchema, passwordResetConfirmSchema } from './website.schema.js';
+import { createFeedback } from '../feedback/feedback.controller.js';
+import { feedbackSchema } from '../feedback/feedback.rules.js';
 import { requestPasswordReset, verifyPasswordResetCode, confirmPasswordReset } from './website.passwordReset.js';
 
 export const websiteRouter = Router();
@@ -88,6 +90,7 @@ websiteRouter.post('/orders', orderLimiter, requireWebsiteCustomer, validateRequ
 websiteRouter.post('/orders/:id/pay', orderLimiter, requireWebsiteCustomer, payWebsiteOrder);
 websiteRouter.post('/orders/:id/pay-cash', orderLimiter, requireWebsiteCustomer, payCashWebsiteOrder);
 websiteRouter.get('/orders/:id/status', readLimiter, getWebsiteOrderStatus);
+websiteRouter.post('/orders/:id/feedback', orderLimiter, requireWebsiteCustomer, validateRequest({ body: feedbackSchema }), createFeedback);
 
 websiteRouter.post('/reservations/quote', quoteLimiter, optionalWebsiteCustomer, validateRequest({ body: quoteReservationSchema }), quoteWebsiteReservation);
 websiteRouter.post('/reservations', reservationLimiter, requireWebsiteCustomer, validateRequest({ body: reservationSchema }), createWebsiteReservation);

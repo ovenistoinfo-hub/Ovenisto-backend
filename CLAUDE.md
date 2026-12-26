@@ -78,7 +78,7 @@ normal flow — see `db:push` under Commands.
 
 ### Deployment
 
-A deploy pushes the schema automatically: `railway.json` `preDeployCommand: ["npm run db:push"]` runs
+A deploy pushes the schema automatically: the Railway service's Pre-deploy command (`npm run db:push`, set in its Deploy settings; `railway.json` was removed 2026-12-26 because Railway stopped supporting it) runs
 `scripts/db-push.mjs` once per deploy, in a separate container with the service's env vars. If it fails
 the deploy doesn't proceed and the old build keeps serving. `npm start` / the Dockerfile `CMD` only run
 `node dist/index.js` (since 2026-10-08), so a wake from Railway Serverless sleep doesn't repeat the push. Socket.IO CORS additionally allows any `*.vercel.app` origin and
@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 52 `*.test.ts` files (714 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 57 `*.test.ts` files (752 tests, 2026-12-26)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1020,6 +1020,8 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Railway: the website service needs a manual Approve on every deploy** (Hobby plan, one workspace member, commits come from `MAwais08`). Backend and staff app deploy by themselves. Push backend first, then the frontends.
 
 ## Deal limits, eligibility and deal view (2026-12-20; schema pushed to staging, not committed at time of writing)
+- **Corporate and Loyalty members groups (2026-12-26):** `Deal.customerGroups` also takes `corporate` (`Customer.customerType === 'corporate'`, set only by Manager and above on the customer's Edit form; the API answers 403 to others) and `member` (has a `LoyaltyMember` row and the branch has points on). Matching any one picked group is enough; tiers are a second, separate condition. Both need a `customerId` (staff picked the customer, or an SMS-verified website sign-in): a typed phone is not proof (`buyerInGroups`). Deals made only for these groups are hidden from QR ordering and from website visitors who don't have them (`isRecordGroupDeal`).
+- **Deal form:** channels, website, branches, groups, tiers and limits are one card, `DealLimitsCard` ("Restrictions, eligibility & channels"), built from `DealChip`. The edit form loads with its own uncached query (`deal-edit`): the persisted react-query cache used to fill it with old values, and saving wrote them back.
 - **New `Deal` columns (additive):** `maxUses`, `maxUsesPerCustomer`, `usePeriod` (day | month | null = ever), `maxDiscount`, `customerGroups` (CRM segments), `availableWebsite`, `priority` (only picks among qualifying Minimum Spend deals), `excludedCategories` / `excludedItems` (whole-order deals). `minSpend` now applies to every format; a PERCENTAGE deal may use `flatDiscount` = Rs. off each item instead of a percentage.
 - **One rule file:** backend `deals/deal.limits.ts` (`dealUseBlock`, `createOrderWithinDealLimits`, `assertDealUsesAfterWrite` with a row lock). Every new order path must pass the buyer (customer id / phone / website uid) to `revalidateDealLines` and `resolveOrderDiscount`; previews pass `preview: true` when the buyer may be unknown. A per-customer limit needs a phone (walk-ins are refused). Cancelled orders don't count.
 - **Cart pricing of a percentage deal** goes through `itemDealDiscount` (staff `lib/deals.ts`; the website has the same rule in its `lib/deals.ts`). Keep them equal to the server's `revalidatePercentageLine`.
@@ -1103,3 +1105,47 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
   refuses your own request, and removes an `absent` record inside the leave (it would cost a penalty). Only an Admin or Super Admin approves; the branch Admin gets the alert.
 - **Registers:** opening and closing amounts are checked, one open register per branch holds under simultaneous taps, and the second of two closings is refused. The sales totals at closing still come from the POS screen.
 - **Settlement:** the screen sends the total it shows; if it changed meanwhile the server answers 409 and clears nothing. History is limited to the caller's branch even with `staffId`.
+
+## Passwords (owner, 2026-12-24)
+- **Temporary password:** one an Admin sets (new account or edit) turns on `User.mustChangePassword`. Sign-in then answers `{ passwordStep, challenge }` with no tokens; `POST /auth/login/password` saves the
+  person's own password and goes on (an Admin still gets the authenticator step). Customer Screen accounts keep the given one. A client that doesn't send `setPassword: true` (the rider app) gets a 403 telling
+  the person to sign in once on the staff website.
+- **Forgotten password:** `POST /auth/forgot` emails a 6-digit code, `/auth/forgot/reset` takes it. Same signed challenge as the website reset (no table). The answer never tells whether the email has an account.
+- **Any password change ends every older session** (`passwordChangedAt` against the token's `iat`, checked in `authenticate`, `optionalAuth`, `socketAuth` and refresh). Profile's change returns new tokens for this device.
+- At least 8 characters: backend `auth.password.ts`, staff mirror `lib/password.ts`.
+- **Email goes through `utils/mail.ts`:** Resend's HTTPS API with `RESEND_API_KEY` + `MAIL_FROM`. Railway blocks SMTP below the Pro plan. Without them a hosted server answers 503. The website's reset uses it too.
+
+## Net profit and break-even (2026-12-25)
+Sales − GST − food cost − food loss − missing stock − cash short − expenses − salaries (Payroll, on the day paid). Rules: backend `reports/profit.rules.ts`. Break-even = the last 30 days, `?breakEven=1`.
+`Expense.date` and `Purchase.date` are dates without a time: never filter them with the PKT-shifted `parseDateRange`. Cash short comes from Cash Hub settlements only, not the register closing.
+
+## Recipe and add-on units (2026-12-26)
+- `FoodRecipe.qtyPerUnit` is stored in the **ingredient's own unit** (the one it is priced and stocked in). `PUT /menu/items/:id/recipe` converts from `usageUnitId`, and only `GET /menu/items/:id`
+  and `/recipe` turn it back for the form. Stock, POS, website and reports read the stored figure: never convert it again. Rules: backend `menu/recipe.units.ts`. A unit that doesn't convert is refused (400).
+- `MenuItemModifier.qty` / `variantConfig[].qty` is what one portion of an add-on takes, also in the ingredient's unit; the form converts before saving. An order's `modifierIds[].qty` counts portions.
+  Left at the default 1, one portion takes a whole KG.
+- Self-order (QR) orders don't store `modifierIds`, so their add-ons take no stock yet.
+
+## Order feedback (2026-12-26)
+- A signed-in website customer rates their own **completed website order, once, for 7 days** (`POST /website/orders/:id/feedback`). Rules and limits: backend `feedback/feedback.rules.ts`.
+  `OrderStatusView.feedback` = `{ open, given, points }`; that view is public by link, so it never carries what the customer wrote.
+- **Free item for points (2026-12-26):** `LoyaltySettings.rewards` = `[{ id, menuItemId, variantId, points }]` per branch, set by the branch Admin in Settings → CRM ("Free items for points", max 12). An order sends only `rewardId` (staff `POST /orders`, website quote and order); `planReward` checks the balance and the server adds a normal line "<dish> (Free reward)" at Rs. 0, so stock, kitchen, receipt and food cost treat it like any dish. Its points go in `Order.loyaltyPointsRedeemed`, so cancel gives them back and the order's items can't be edited.
+- **A free reward is the order's one discount** (`rewardBlock`): refused with a deal, promo code, points money or any manual/item discount, and no Minimum Spend deal or first-order offer is added. It needs at least one paid item. On POS and the Waiter Panel it is a cart line with `rewardId` (removed by itself when the customer changes or another discount is given); the website needs the SMS-verified phone. The Waiter Panel offers it the same way; QR ordering does not.
+- **50 points for any rating** (`FEEDBACK_POINTS`), only where the branch has loyalty on. `LoyaltyTransaction.type = 'feedback'`; it counts for the tier (`EARNING` in `loyalty.service.ts`). Never tie points to stars or to Google reviews.
+- **Complaint** = 1-2 stars, a dish marked "Not good", or a ticked problem. Status: new -> (awaiting_approval) -> resolved. A Manager's refund, free item or discount waits for the branch Admin;
+  a refusal reopens it. Every action is its own `FeedbackAction` row: that is the log, never overwrite one.
+- Staff page `/feedback` (permission `crm`), alert kind `complaint` (Admin, Manager). The money given is shown there and is **not** in Net Profit: a till refund already shows as cash short, a free item's food as food cost.
+- Not built: dine-in and POS feedback, photos, video, voice notes, scratch card, lucky draw.
+
+## Business overview page (2026-12-26)
+- Staff page `/business-overview` (permission `reports`), one call: `GET /reports/overview?from&to&beforeFrom&beforeTo`. It is built on `loadProfit`, the Net Profit loader, so both always agree. **Every figure is without GST.**
+- **GST in the Dashboard (owner, 2026-12-26):** a report that shows profit starts from `netSale(order)` = total − tax and takes food cost from `soldFoodCost` (channel, category, top items, deals and the deal page, staff, outlet,
+  Net Profit, Business overview), so they all agree. Reports about money received keep GST: Payment Method, Order Timing, Cash Hub, the Sales page. Each section says which it is.
+- Groupings: backend `reports/overview.rules.ts` (tested). The day starts at 6 AM. Self Order counts as dine in. Menu check = Kasavana and Smith: popular at 70% of an even share of plates, earns well at the average profit of a plate.
+- A dish without a recipe has an unknown food cost, not 0: its profit shows as a dash and it stays out of the menu check.
+- "Today" is set against the same weekday last week, "Last 7 days" against the 7 before (`lib/comparePeriods.ts`). Labour cost is the salary paid in those days.
+- Left out on purpose: industry prices, effect of a price rise on sales (no data for either), stock forecast (needs a few months of real sales).
+
+## Stock count and QR add-ons
+- **Stock count (2026-12-26):** staff page `/stock/count` ("Stock count", permission `stock`); `GET/POST /stock/takes`, rules in `stock/stock.count.ts`. One POST = one finished count of ONE warehouse: only the ingredients sent change, each `WarehouseStock` is set to the count, `Ingredient.currentStock` moves by the difference, missing stock leaves `StockBatch` first to expire first. The difference is worked out against the stock at the moment of saving, under a row lock. Its value (purchase price) is the "missing stock" line of Net Profit. Warehouses per role are the same as Wastage & damage. The old start/complete pair, which overwrote the chain-wide stock, is gone. Half-typed counts stay in localStorage per warehouse.
+- **QR orders carry `modifierIds` (2026-12-26)**, so their add-ons take stock like POS and website orders.

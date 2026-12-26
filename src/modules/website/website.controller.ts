@@ -9,9 +9,10 @@ import { loadBranchMealTypes } from '../menu/mealTimes.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } from '../deals/deal.pricing.js';
 import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
 import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption, takePoints } from '../loyalty/loyalty.service.js';
+import { FEEDBACK_POINTS, feedbackBlock } from '../feedback/feedback.rules.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
-import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
+import { buyerInGroups, createOrderWithinDealLimits, isRecordGroupDeal } from '../deals/deal.limits.js';
 import { emitOrderEvent } from '../../socket.js';
 import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitReservationEvent } from '../../socket.js';
@@ -131,7 +132,8 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
   if (!orderType) throw ApiError.badRequest('Invalid orderType');
 
   // A signed-in member (SMS-verified phone) also sees the deals for their tier; everyone else only the open ones.
-  const memberTier = await loadCustomerTier(await findLoyaltyCustomerId(prisma, res.locals.customerPhone), outlet.id);
+  const buyerId = await findLoyaltyCustomerId(prisma, res.locals.customerPhone);
+  const memberTier = await loadCustomerTier(buyerId, outlet.id);
   const deals = await prisma.deal.findMany({
     where: {
       status: { not: 'archived' },
@@ -156,19 +158,23 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
     orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
   });
 
-  const liveDeals = deals.filter(
-    (d: any) => isDealCurrentlyValid(d).valid && isDealAvailableForChannel(d, orderType),
-  );
+  const liveDeals: any[] = [];
+  for (const d of deals as any[]) {
+    if (!isDealCurrentlyValid(d).valid || !isDealAvailableForChannel(d, orderType)) continue;
+    // Corporate and member deals show only to a signed-in customer who has them.
+    if (isRecordGroupDeal(d.customerGroups) && !(await buyerInGroups(prisma, d.customerGroups, { customerId: buyerId }, outlet.id))) continue;
+    liveDeals.push(d);
+  }
 
   res.setHeader('Cache-Control', 'no-cache');
   res.json(ApiResponse.success(liveDeals.map((d: any) => mapDealOutPublic(d, orderType))));
 });
 
 export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerPhone, redeemPoints } = req.body;
+  const { outletId, orderType, items, dealCode, customerPhone, redeemPoints, rewardId } = req.body;
   
   const quote = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, preview: true,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId, preview: true,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
@@ -181,7 +187,7 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const createWebsiteOrder = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift, redeemPoints } = req.body;
+  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift, redeemPoints, rewardId } = req.body;
 
   if (clientRequestId) {
     const existing = await prisma.order.findFirst({
@@ -209,7 +215,7 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
   if (gift && !giftPhone) throw ApiError.badRequest("Enter a valid mobile number for the recipient (03XX-XXXXXXX)");
 
   const priced = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     firstOrder: { uid: res.locals.customerUid ?? null, phone },
     verifiedPhone: res.locals.customerPhone ?? null,
@@ -384,7 +390,7 @@ export const getWebsiteOrderStatus = asyncHandler(async (req: Request, res: Resp
   }
 
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(toOrderStatusView(order)));
+  res.json(ApiResponse.success(toOrderStatusView(order, await outletsWithPoints([order]))));
 });
 
 // The order status view, shared by /orders/:id/status and /my/orders.
@@ -393,9 +399,17 @@ const ORDER_STATUS_INCLUDE = {
   deliveries: { where: { status: { not: 'returned' } }, orderBy: { assignedAt: 'desc' }, take: 1 },
   outlet: { select: { name: true } },
   payments: { select: { id: true, status: true, amount: true, refundedAmount: true, paidAt: true } },
+  feedback: { select: { pointsGiven: true } },
 } satisfies Prisma.OrderInclude;
 
-function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER_STATUS_INCLUDE }>) {
+/** The outlets among these orders that give loyalty points. */
+async function outletsWithPoints(orders: { outletId: string | null }[]): Promise<Set<string>> {
+  const ids = [...new Set(orders.map((o) => o.outletId).filter((x): x is string => !!x))];
+  const rows = await prisma.loyaltySettings.findMany({ where: { outletId: { in: ids }, enabled: true }, select: { outletId: true } });
+  return new Set(rows.map((r) => r.outletId!));
+}
+
+function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER_STATUS_INCLUDE }>, withPoints: Set<string>) {
   const activeAssignmentStatus = order.deliveries.length > 0 ? order.deliveries[0].status : null;
   return {
     orderId: order.id,
@@ -405,7 +419,13 @@ function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER
     rejectionReason: order.rejectionReason,
     total: Number(order.total),
     deliveryFee: Number(order.deliveryFee || 0),
-    items: order.items.map(i => ({ name: i.name, qty: i.qty })),
+    items: order.items.map(i => ({ id: i.id, name: i.name, qty: i.qty })),
+    // This view is public by link, so it never carries what the customer wrote.
+    feedback: {
+      open: !feedbackBlock({ status: order.status, createdAt: order.createdAt, given: !!order.feedback }),
+      given: order.feedback ? { points: order.feedback.pointsGiven } : null,
+      points: order.customerId && order.outletId && withPoints.has(order.outletId) ? FEEDBACK_POINTS : 0,
+    },
     outletName: order.outlet?.name || 'Unknown',
     createdAt: order.createdAt,
     // A gift shows who it is for (never their phone) and the card message.
@@ -457,6 +477,7 @@ export const getMyRewards = asyncHandler(async (req: Request, res: Response) => 
     nextTier: loyalty.nextTier,
     earnedLast12Months: loyalty.earnedLast12Months,
     redeemRupeesPer100: loyalty.redeemRupeesPer100,
+    rewards: loyalty.rewards,
     deals: live.map((d: any) => mapDealOutPublic(d, 'Delivery')),
   }));
 });
@@ -471,7 +492,8 @@ export const getMyWebsiteOrders = asyncHandler(async (req: Request, res: Respons
     take: 50,
   });
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(orders.map(toOrderStatusView)));
+  const withPoints = await outletsWithPoints(orders);
+  res.json(ApiResponse.success(orders.map((o) => toOrderStatusView(o, withPoints))));
 });
 
 /** The signed-in customer's own website order that is still waiting for its online payment. */

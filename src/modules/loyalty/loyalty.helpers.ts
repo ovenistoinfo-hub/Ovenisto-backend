@@ -15,6 +15,36 @@ export const DEFAULT_TIERS: Tier[] = [
   { name: 'Platinum', minPoints: 2000 },
 ];
 
+/** A dish given free for points. Set in Settings -> CRM. */
+export interface Reward {
+  id: string;
+  menuItemId: string;
+  variantId: string | null;
+  points: number;
+}
+
+export const MAX_REWARDS = 12;
+
+/** The stored rewards, cleaned, cheapest first. */
+export function readRewards(raw: unknown): Reward[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((r) => typeof r?.id === 'string' && typeof r?.menuItemId === 'string' && Number.isInteger(r?.points) && r.points > 0)
+    .map((r) => ({ id: r.id, menuItemId: r.menuItemId, variantId: typeof r.variantId === 'string' && r.variantId ? r.variantId : null, points: r.points }))
+    .sort((a, b) => a.points - b.points);
+}
+
+export const FREE_REWARD_SUFFIX = ' (Free reward)';
+
+/** One discount per order: why a free reward can't go on this order, or null when it can. */
+export function rewardBlock(order: { paidItems: number; hasDeal: boolean; hasCode: boolean; pointsUsed: number; discount: number }): string | null {
+  if (order.hasDeal || order.hasCode || order.pointsUsed > 0 || order.discount > 0) {
+    return 'A free reward cannot be combined with a deal, promo code, points or another discount';
+  }
+  if (order.paidItems <= 0) return 'Add at least one paid item to use a free reward';
+  return null;
+}
+
 export interface LoyaltyConfig {
   enabled: boolean;
   /** Points given per `amountPerPoint` rupees spent. */
@@ -24,6 +54,7 @@ export interface LoyaltyConfig {
   minRedeemPoints: number;
   maxRedeemPercent: number;
   tiers: Tier[];
+  rewards: Reward[];
 }
 
 export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
@@ -34,6 +65,7 @@ export const DEFAULT_LOYALTY_CONFIG: LoyaltyConfig = {
   minRedeemPoints: 100,
   maxRedeemPercent: 50,
   tiers: DEFAULT_TIERS,
+  rewards: [],
 };
 
 /** Tiers sorted by minPoints, cleaned; falls back to the defaults when the stored JSON is unusable. */

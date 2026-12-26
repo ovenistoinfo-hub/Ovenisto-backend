@@ -54,6 +54,7 @@ model Outlet {
   outletIngredientSuppliers OutletIngredientSupplier[]
   cashSettlements  CashSettlement[]
   network          BranchNetwork?
+  feedback         OrderFeedback[]
 
   dueToMain Decimal @default(0) @db.Decimal(10, 2)
 
@@ -107,6 +108,8 @@ model User {
   lastLogin      DateTime?
   lastSeenAt     DateTime  @default(now()) // last signed-in request (hourly at most); 30 days without one suspends the account
   createdAt      DateTime  @default(now())
+  mustChangePassword Boolean   @default(false) // the password was given by an Admin: the next sign-in asks for a new one
+  passwordChangedAt  DateTime? // sessions from before this are over
   pinHash        String?   @db.VarChar(255) // bcrypt hash of a 4-digit PIN; Super Admin/Admin/Manager/Floor Manager only
 
   // Relations
@@ -957,6 +960,7 @@ model Order {
   kitchenProgress      OrderKitchenProgress[]
   kitchenDealProgress  OrderKitchenDealProgress[]
   payments             OrderPayment[]
+  feedback             OrderFeedback?
   settlement           CashSettlement?        @relation(fields: [settlementId], references: [id])
   cashierSettlement    CashSettlement?        @relation("CashierSettledOrders", fields: [cashierSettlementId], references: [id])
   riderSettlement      CashSettlement?        @relation("RiderSettledOrders", fields: [riderSettlementId], references: [id])
@@ -1346,11 +1350,58 @@ model LoyaltySettings {
   redeemRupeesPer100 Int     @default(10) // Rs. off for every 100 points redeemed
   minRedeemPoints    Int     @default(100)
   maxRedeemPercent   Int     @default(50) // most of a bill that points may pay
+  rewards            Json    @default("[]") // free items for points: [{ id, menuItemId, variantId, points }]
 
   // Relations
   outlet Outlet? @relation(fields: [outletId], references: [id])
 
   @@map("loyalty_settings")
+}
+
+// What a customer said about one completed website order. Rules: modules/feedback/feedback.rules.ts
+model OrderFeedback {
+  id          String   @id @default(uuid())
+  orderId     String   @unique
+  outletId    String?
+  overall     Int // 1-5
+  delivery    Int? // 1-5, delivery orders only
+  items       Json     @default("[]") // [{ orderItemId, name, liked }]
+  reasons     String[] // FEEDBACK_REASONS keys
+  comment     String?  @db.VarChar(500)
+  pointsGiven Int      @default(0)
+  status      String   @default("none") @db.VarChar(20) // none | new | awaiting_approval | resolved
+  createdAt   DateTime @default(now())
+
+  order   Order            @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  outlet  Outlet?          @relation(fields: [outletId], references: [id])
+  actions FeedbackAction[]
+
+  @@index([outletId, status])
+  @@index([outletId, createdAt])
+  @@map("order_feedback")
+}
+
+// The log of what was done about a complaint: one row per action, so a refused one stays on record.
+model FeedbackAction {
+  id            String    @id @default(uuid())
+  feedbackId    String
+  kind          String    @db.VarChar(20) // call | refund | free_item | discount
+  note          String    @db.VarChar(300)
+  cost          Decimal   @default(0) @db.Decimal(10, 2)
+  byId          String    @db.VarChar(36)
+  byName        String    @db.VarChar(100)
+  decision      String    @default("pending") @db.VarChar(10) // pending | approved | rejected
+  decidedById   String?   @db.VarChar(36)
+  decidedByName String?   @db.VarChar(100)
+  decisionNote  String?   @db.VarChar(300)
+  decidedAt     DateTime?
+  createdAt     DateTime  @default(now())
+
+  feedback OrderFeedback @relation(fields: [feedbackId], references: [id], onDelete: Cascade)
+
+  @@index([feedbackId])
+  @@index([decision, decidedAt])
+  @@map("feedback_actions")
 }
 
 model LoyaltyMember {
@@ -1383,7 +1434,7 @@ model LoyaltyReward {
 model LoyaltyTransaction {
   id          String   @id @default(uuid())
   memberId    String
-  type        String   @db.VarChar(10) // earn, redeem
+  type        String   @db.VarChar(10) // earn, redeem, refund, feedback
   points      Int
   description String?
   orderId     String?
@@ -1393,7 +1444,7 @@ model LoyaltyTransaction {
   member LoyaltyMember @relation(fields: [memberId], references: [id])
   order  Order?        @relation(fields: [orderId], references: [id])
 
-  @@unique([orderId, type]) // one earn and one redeem per order, so awarding is idempotent
+  @@unique([orderId, type]) // one of each per order, so awarding is idempotent
   @@map("loyalty_transactions")
 }
 
@@ -1779,7 +1830,7 @@ model Deal {
   // Window for maxUsesPerCustomer: "day" | "month" (PKT). Null = ever.
   usePeriod          String?  @db.VarChar(10)
   maxDiscount        Decimal? @db.Decimal(10, 2)
-  // CRM groups allowed (New, Regular, VIP, At risk, Lost). Empty = everyone.
+  // Groups allowed: new, regular, vip, atRisk, lost (CRM), corporate (Customer.customerType), member (has loyalty points). Empty = everyone.
   customerGroups     String[] @default([])
   // Off = not offered on the public website (order source, not order type).
   availableWebsite   Boolean  @default(true)

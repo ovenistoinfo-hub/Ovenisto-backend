@@ -11,6 +11,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { effectiveExpiry, minutesRemaining, batchStatus } from './dough.helpers.js';
 import { resolveCreateOutlet, resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from './autoExpiry.js';
+import { canCountWarehouse, countLine, nextCountReference, type StockCountInput } from './stock.count.js';
 
 // ============================================================
 // STOCK ADJUSTMENTS
@@ -178,122 +179,106 @@ export const createAdjustment = asyncHandler(async (req: Request, res: Response)
 // STOCK TAKES
 // ============================================================
 
-/** GET /api/stock/takes */
+const takeInclude = {
+  warehouse: { select: { id: true, name: true, type: true } },
+  items: { include: { ingredient: { select: { id: true, name: true, unit: { select: { name: true, symbol: true } } } } } },
+} as const;
+
+const mapTake = (t: any) => ({
+  id: t.id,
+  reference: t.reference,
+  countedBy: t.countedBy,
+  notes: t.notes,
+  warehouse: t.warehouse,
+  completedAt: t.completedAt,
+  totalVarianceValue: Number(t.totalVarianceValue),
+  items: t.items.map((i: any) => ({
+    id: i.id,
+    ingredient: i.ingredient,
+    systemQty: Number(i.systemQty ?? 0),
+    countedQty: Number(i.countedQty ?? 0),
+    variance: Number(i.variance ?? 0),
+    varianceValue: Number(i.varianceValue ?? 0),
+  })),
+});
+
+/** GET /api/stock/takes: the last 50 finished counts of the warehouses the caller works with. */
 export const getStockTakes = asyncHandler(async (req: Request, res: Response) => {
-  const scope = resolveOutletScope(req);
-  const takes = await prisma.stockTake.findMany({
-    where: scope ? { outletId: scope } : {},
-    orderBy: { createdAt: 'desc' },
-    include: { items: { include: { ingredient: { select: { id: true, name: true, unit: { select: { name: true } } } } } } },
-  });
-  res.json(ApiResponse.success(takes));
+  const where: any = { status: 'completed' };
+  applyStockScopeFilter(req, where);
+  const takes = await prisma.stockTake.findMany({ where, orderBy: { completedAt: 'desc' }, take: 50, include: takeInclude });
+  res.json(ApiResponse.success(takes.map(mapTake)));
 });
 
-/** GET /api/stock/takes/:id */
-export const getStockTake = asyncHandler(async (req: Request, res: Response) => {
-  const take = await prisma.stockTake.findUnique({
-    where: { id: req.params.id },
-    include: { items: { include: { ingredient: { select: { id: true, name: true, unit: { select: { name: true } } } } } } },
-  });
-  if (!take) throw ApiError.notFound('Stock take not found');
-  const scope = resolveOutletScope(req);
-  if (scope && take.outletId !== scope) throw ApiError.notFound('Stock take not found');
-  res.json(ApiResponse.success(take));
-});
+/**
+ * POST /api/stock/takes: one finished physical count of one warehouse. Only the ingredients sent are changed;
+ * the difference is worked out against the stock at this moment, so nothing sold meanwhile is lost.
+ */
+export const createStockTake = asyncHandler(async (req: Request, res: Response) => {
+  const { warehouseId, items, notes } = req.body as StockCountInput;
+  const warehouse = await prisma.warehouse.findUnique({ where: { id: warehouseId }, select: { id: true, type: true, outletId: true } });
+  if (!warehouse || !canCountWarehouse(req.user?.role, warehouse, resolveOutletScope(req))) throw ApiError.notFound('Warehouse not found');
 
-/** POST /api/stock/takes - start a new stock take (captures system quantities) */
-export const startStockTake = asyncHandler(async (req: Request, res: Response) => {
-  const { notes } = req.body;
-  const outletId = resolveCreateOutlet(req);
+  const take = await prisma.$transaction(async (tx) => {
+    // One count of a warehouse at a time, and the stock rows can't move until it is written.
+    await tx.$queryRaw`SELECT 1 FROM "warehouses" WHERE id = ${warehouseId} FOR UPDATE`;
+    await tx.$queryRaw`SELECT 1 FROM "warehouse_stock" WHERE "warehouseId" = ${warehouseId} FOR UPDATE`;
+    const ids = items.map((i) => i.ingredientId);
+    const [ingredients, rows, last] = await Promise.all([
+      tx.ingredient.findMany({ where: { id: { in: ids } }, select: { id: true, purchasePrice: true, lowStockLevel: true } }),
+      tx.warehouseStock.findMany({ where: { warehouseId, ingredientId: { in: ids } }, select: { ingredientId: true, currentStock: true } }),
+      tx.stockTake.findFirst({ orderBy: { createdAt: 'desc' }, select: { reference: true } }),
+    ]);
+    const ingredientById = new Map(ingredients.map((i) => [i.id, i]));
+    const stockById = new Map(rows.map((r) => [r.ingredientId, Number(r.currentStock)]));
 
-  const ingredients = await prisma.ingredient.findMany({
-    where: { status: 'active' },
-    select: { id: true, currentStock: true },
-  });
+    const lines = items.map((i) => {
+      const ingredient = ingredientById.get(i.ingredientId);
+      if (!ingredient) throw ApiError.badRequest('One of the counted ingredients no longer exists');
+      return { ingredientId: i.ingredientId, ...countLine(stockById.get(i.ingredientId) ?? 0, i.countedQty, Number(ingredient.purchasePrice ?? 0)) };
+    });
 
-  const count = await prisma.stockTake.count();
-  const reference = `ST-${String(count + 1).padStart(3, '0')}`;
-
-  const take = await prisma.stockTake.create({
-    data: {
-      reference,
-      date: new Date(),
-      status: 'active',
-      countedBy: req.user?.name || null,
-      notes: notes || null,
-      outletId,
-      items: {
-        create: ingredients.map((ing) => ({
-          ingredientId: ing.id,
-          systemQty: Number(ing.currentStock),
-          countedQty: null,
-          variance: null,
-          varianceValue: null,
-        })),
-      },
-    },
-    include: { items: { include: { ingredient: { select: { id: true, name: true, unit: { select: { name: true } } } } } } },
-  });
-
-  res.status(201).json(ApiResponse.created(take, 'Stock take started'));
-});
-
-/** POST /api/stock/takes/:id/complete - submit counted quantities and adjust stock */
-export const completeStockTake = asyncHandler(async (req: Request, res: Response) => {
-  const { id } = req.params;
-  const { items } = req.body; // [{ ingredientId, countedQty }]
-
-  const take = await prisma.stockTake.findUnique({ where: { id } });
-  if (!take) throw ApiError.notFound('Stock take not found');
-  const scope = resolveOutletScope(req);
-  if (scope && take.outletId !== scope) throw ApiError.notFound('Stock take not found');
-  if (take.status === 'completed') throw ApiError.badRequest('Stock take already completed');
-
-  if (!items?.length) throw ApiError.badRequest('Counted items are required');
-
-  const result = await prisma.$transaction(async (tx) => {
-    let totalVarianceValue = 0;
-
-    for (const item of items) {
-      const ingredient = await tx.ingredient.findUnique({
-        where: { id: item.ingredientId },
-        select: { currentStock: true, purchasePrice: true },
+    for (const line of lines) {
+      if (line.variance === 0) continue;
+      await tx.warehouseStock.upsert({
+        where: { warehouseId_ingredientId: { warehouseId, ingredientId: line.ingredientId } },
+        update: { currentStock: line.countedQty },
+        create: { warehouseId, ingredientId: line.ingredientId, currentStock: line.countedQty, lowStockLevel: Number(ingredientById.get(line.ingredientId)!.lowStockLevel) },
       });
-      if (!ingredient) continue;
-
-      const systemQty = Number(ingredient.currentStock);
-      const countedQty = Number(item.countedQty);
-      const variance = countedQty - systemQty;
-      const varianceValue = variance * Number(ingredient.purchasePrice || 0);
-      totalVarianceValue += varianceValue;
-
-      // Update stock take item
-      await tx.stockTakeItem.updateMany({
-        where: { stockTakeId: id, ingredientId: item.ingredientId },
-        data: { countedQty, variance, varianceValue, systemQty },
+      await tx.ingredient.update({ where: { id: line.ingredientId }, data: { currentStock: { increment: line.variance } } });
+      // Missing stock leaves the batches that expire first, the same order as a sale.
+      let missing = -line.variance;
+      if (missing <= 0) continue;
+      const batches = await tx.stockBatch.findMany({
+        where: { warehouseId, ingredientId: line.ingredientId, remainingQty: { gt: 0 } },
+        orderBy: [{ expiryDate: { sort: 'asc', nulls: 'last' } }, { createdAt: 'asc' }],
       });
-
-      // Adjust ingredient stock if variance exists
-      if (variance !== 0) {
-        await tx.ingredient.update({
-          where: { id: item.ingredientId },
-          data: { currentStock: countedQty },
-        });
+      for (const batch of batches) {
+        if (missing <= 0) break;
+        const used = Math.min(Number(batch.remainingQty), missing);
+        await tx.stockBatch.update({ where: { id: batch.id }, data: { remainingQty: { decrement: used } } });
+        missing -= used;
       }
     }
 
-    return tx.stockTake.update({
-      where: { id },
+    return tx.stockTake.create({
       data: {
+        reference: nextCountReference(last?.reference),
+        date: new Date(),
         status: 'completed',
-        totalVarianceValue,
         completedAt: new Date(),
+        countedBy: req.user?.name || null,
+        notes: notes || null,
+        warehouseId,
+        outletId: warehouse.outletId,
+        totalVarianceValue: lines.reduce((sum, l) => sum + l.varianceValue, 0),
+        items: { create: lines },
       },
-      include: { items: { include: { ingredient: { select: { id: true, name: true, unit: { select: { name: true } } } } } } },
+      include: takeInclude,
     });
   }, { timeout: 60000 });
 
-  res.json(ApiResponse.success(result, 'Stock take completed'));
+  res.status(201).json(ApiResponse.created(mapTake(take), 'Stock count saved'));
 });
 
 // ============================================================

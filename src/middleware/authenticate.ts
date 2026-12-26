@@ -10,6 +10,7 @@ import { prisma } from '../config/database.js';
 import { env } from '../config/env.js';
 import type { JwtPayload } from '../types/index.js';
 import { callerAddress, openAnywhere } from '../modules/network/network.rules.js';
+import { issuedAfter } from '../modules/auth/auth.password.js';
 import { isOffNetwork, offNetworkError } from '../modules/network/network.service.js';
 
 // Map Prisma UserRole enum to frontend-friendly string
@@ -91,6 +92,7 @@ export const authenticate = async (
         outletId: true,
         status: true,
         lastSeenAt: true,
+        passwordChangedAt: true,
       },
     });
 
@@ -100,6 +102,10 @@ export const authenticate = async (
 
     if (user.status !== 'active') {
       throw ApiError.unauthorized('Account is deactivated');
+    }
+
+    if (!issuedAfter(decoded.iat, user.passwordChangedAt)) {
+      throw ApiError.unauthorized('Password changed. Please sign in again.');
     }
 
     const role = ROLE_MAP[user.role] || user.role;
@@ -159,10 +165,11 @@ export const optionalAuth = async (
           role: true,
           outletId: true,
           status: true,
+          passwordChangedAt: true,
         },
       });
 
-      if (user && user.status === 'active') {
+      if (user && user.status === 'active' && issuedAfter(decoded.iat, user.passwordChangedAt)) {
         const role = ROLE_MAP[user.role] || user.role;
         // An error, not "no user": a dropped user reads as an expired session and signs the person out.
         const offNetwork = await isOffNetwork({ role, outletId: user.outletId }, callerAddress(req.headers, req.ip), token);

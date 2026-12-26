@@ -6,9 +6,11 @@
 import { Router } from 'express';
 import { authenticate } from '../../middleware/authenticate.js';
 import { authorize } from '../../middleware/authorize.js';
+import { validateRequest } from '../../middleware/validateRequest.js';
+import { stockCountSchema } from './stock.count.js';
 import {
   getAdjustments, createAdjustment,
-  getStockTakes, getStockTake, startStockTake, completeStockTake,
+  getStockTakes, createStockTake,
   getProductions, createProduction,
   getTransfers, createTransfer, updateTransferStatus,
   getWasteRecords, createWasteRecord,
@@ -24,10 +26,8 @@ router.get('/adjustments', authenticate, authorize(stockRoles), getAdjustments);
 router.post('/adjustments', authenticate, authorize(stockRoles), createAdjustment);
 
 // ── Stock Takes ──
-router.get('/takes', authenticate, getStockTakes);
-router.get('/takes/:id', authenticate, getStockTake);
-router.post('/takes', authenticate, authorize(stockRoles), startStockTake);
-router.post('/takes/:id/complete', authenticate, authorize(stockRoles), completeStockTake);
+router.get('/takes', authenticate, authorize(stockRoles), getStockTakes);
+router.post('/takes', authenticate, authorize(stockRoles), validateRequest({ body: stockCountSchema }), createStockTake);
 
 // ── Production ──
 router.get('/productions', authenticate, getProductions);
