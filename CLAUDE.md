@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 57 `*.test.ts` files (741 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 57 `*.test.ts` files (744 tests, 2026-12-26)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1020,6 +1020,8 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Railway: the website service needs a manual Approve on every deploy** (Hobby plan, one workspace member, commits come from `MAwais08`). Backend and staff app deploy by themselves. Push backend first, then the frontends.
 
 ## Deal limits, eligibility and deal view (2026-12-20; schema pushed to staging, not committed at time of writing)
+- **Corporate and Loyalty members groups (2026-12-26):** `Deal.customerGroups` also takes `corporate` (`Customer.customerType === 'corporate'`, set only by Manager and above on the customer's Edit form; the API answers 403 to others) and `member` (has a `LoyaltyMember` row and the branch has points on). Matching any one picked group is enough; tiers are a second, separate condition. Both need a `customerId` (staff picked the customer, or an SMS-verified website sign-in): a typed phone is not proof (`buyerInGroups`). Deals made only for these groups are hidden from QR ordering and from website visitors who don't have them (`isRecordGroupDeal`).
+- **Deal form:** channels, website, branches, groups, tiers and limits are one card, `DealLimitsCard` ("Restrictions, eligibility & channels"), built from `DealChip`. The edit form loads with its own uncached query (`deal-edit`): the persisted react-query cache used to fill it with old values, and saving wrote them back.
 - **New `Deal` columns (additive):** `maxUses`, `maxUsesPerCustomer`, `usePeriod` (day | month | null = ever), `maxDiscount`, `customerGroups` (CRM segments), `availableWebsite`, `priority` (only picks among qualifying Minimum Spend deals), `excludedCategories` / `excludedItems` (whole-order deals). `minSpend` now applies to every format; a PERCENTAGE deal may use `flatDiscount` = Rs. off each item instead of a percentage.
 - **One rule file:** backend `deals/deal.limits.ts` (`dealUseBlock`, `createOrderWithinDealLimits`, `assertDealUsesAfterWrite` with a row lock). Every new order path must pass the buyer (customer id / phone / website uid) to `revalidateDealLines` and `resolveOrderDiscount`; previews pass `preview: true` when the buyer may be unknown. A per-customer limit needs a phone (walk-ins are refused). Cancelled orders don't count.
 - **Cart pricing of a percentage deal** goes through `itemDealDiscount` (staff `lib/deals.ts`; the website has the same rule in its `lib/deals.ts`). Keep them equal to the server's `revalidatePercentageLine`.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dealUseBlock, isKnownBuyer, periodStart, phoneKey } from '../deal.limits.js';
+import { dealUseBlock, isKnownBuyer, isRecordGroupDeal, periodStart, phoneKey } from '../deal.limits.js';
 import { capDiscount, computeOrderDiscount } from '../deal.pricing.js';
 
 /** A database holding `uses` earlier whole-order redemptions by one phone. */
@@ -43,6 +43,38 @@ describe('dealUseBlock', () => {
     const limited = { ...deal, maxUsesPerCustomer: 1 };
     expect(await dealUseBlock(db(0), limited, {})).toContain('phone');
     expect(await dealUseBlock(db(0), limited, { preview: true })).toBeNull();
+  });
+});
+
+describe('Corporate and Loyalty members groups', () => {
+  const people = (customerType: string, member: boolean, enabled = true) => ({
+    ...db(0),
+    customer: { findUnique: async () => ({ customerType }) },
+    loyaltySettings: { findFirst: async () => ({ enabled }) },
+    loyaltyMember: { findUnique: async () => (member ? { id: 'm' } : null) },
+  });
+  const corporate = { ...deal, customerGroups: ['corporate'] };
+  const members = { ...deal, customerGroups: ['member'] };
+  const buyer = { customerId: 'c', phone: '03001234567' };
+
+  it('lets in only the customers in the group', async () => {
+    expect(await dealUseBlock(people('corporate', false), corporate, { buyer })).toBeNull();
+    expect(await dealUseBlock(people('regular', true), corporate, { buyer })).toBe('This deal is for Corporate customers');
+    expect(await dealUseBlock(people('regular', true), members, { buyer, outletId: 'o' })).toBeNull();
+    expect(await dealUseBlock(people('regular', false), members, { buyer, outletId: 'o' })).toContain('Loyalty members');
+    expect(await dealUseBlock(people('regular', true, false), members, { buyer, outletId: 'o' })).toContain('Loyalty members');
+  });
+
+  it('does not take a typed phone number as proof', async () => {
+    expect(await dealUseBlock(people('corporate', true), corporate, { buyer: { phone: '03001234567' } })).toContain('Corporate');
+  });
+
+  it('needs only one of the groups', async () => {
+    const either = { ...deal, customerGroups: ['corporate', 'member'] };
+    expect(await dealUseBlock(people('regular', true), either, { buyer, outletId: 'o' })).toBeNull();
+    expect(isRecordGroupDeal(either.customerGroups)).toBe(true);
+    expect(isRecordGroupDeal(['corporate', 'vip'])).toBe(false);
+    expect(isRecordGroupDeal([])).toBe(false);
   });
 });
 

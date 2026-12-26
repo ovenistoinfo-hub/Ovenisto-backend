@@ -12,7 +12,7 @@ import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption,
 import { FEEDBACK_POINTS, feedbackBlock } from '../feedback/feedback.rules.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
-import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
+import { buyerInGroups, createOrderWithinDealLimits, isRecordGroupDeal } from '../deals/deal.limits.js';
 import { emitOrderEvent } from '../../socket.js';
 import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitReservationEvent } from '../../socket.js';
@@ -132,7 +132,8 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
   if (!orderType) throw ApiError.badRequest('Invalid orderType');
 
   // A signed-in member (SMS-verified phone) also sees the deals for their tier; everyone else only the open ones.
-  const memberTier = await loadCustomerTier(await findLoyaltyCustomerId(prisma, res.locals.customerPhone), outlet.id);
+  const buyerId = await findLoyaltyCustomerId(prisma, res.locals.customerPhone);
+  const memberTier = await loadCustomerTier(buyerId, outlet.id);
   const deals = await prisma.deal.findMany({
     where: {
       status: { not: 'archived' },
@@ -157,9 +158,13 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
     orderBy: [{ priority: 'asc' }, { createdAt: 'desc' }],
   });
 
-  const liveDeals = deals.filter(
-    (d: any) => isDealCurrentlyValid(d).valid && isDealAvailableForChannel(d, orderType),
-  );
+  const liveDeals: any[] = [];
+  for (const d of deals as any[]) {
+    if (!isDealCurrentlyValid(d).valid || !isDealAvailableForChannel(d, orderType)) continue;
+    // Corporate and member deals show only to a signed-in customer who has them.
+    if (isRecordGroupDeal(d.customerGroups) && !(await buyerInGroups(prisma, d.customerGroups, { customerId: buyerId }, outlet.id))) continue;
+    liveDeals.push(d);
+  }
 
   res.setHeader('Cache-Control', 'no-cache');
   res.json(ApiResponse.success(liveDeals.map((d: any) => mapDealOutPublic(d, orderType))));

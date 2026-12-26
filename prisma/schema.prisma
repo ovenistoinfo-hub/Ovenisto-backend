@@ -1829,7 +1829,7 @@ model Deal {
   // Window for maxUsesPerCustomer: "day" | "month" (PKT). Null = ever.
   usePeriod          String?  @db.VarChar(10)
   maxDiscount        Decimal? @db.Decimal(10, 2)
-  // CRM groups allowed (New, Regular, VIP, At risk, Lost). Empty = everyone.
+  // Groups allowed: new, regular, vip, atRisk, lost (CRM), corporate (Customer.customerType), member (has loyalty points). Empty = everyone.
   customerGroups     String[] @default([])
   // Off = not offered on the public website (order source, not order type).
   availableWebsite   Boolean  @default(true)

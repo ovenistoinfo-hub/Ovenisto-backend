@@ -7,6 +7,7 @@ import { resolveOutletScope, resolveCreateOutlet } from '../../middleware/outlet
 import { emitOrderEvent, emitReservationEvent } from '../../socket.js';
 import { revalidateDealLines, type IncomingOrderItem } from '../deals/deal.revalidate.js';
 import { assertDealUsesAfterWrite } from '../deals/deal.limits.js';
+import { findLoyaltyCustomerId } from '../website/website.service.js';
 import { isTrackedAdvance, advanceStampOnCreate, advanceChangesOnUpdate, advanceDeleteBlock } from './reservation.advance.js';
 
 export function mapReservation(r: any) {
@@ -249,7 +250,7 @@ export const convertReservationToOrder = asyncHandler(async (req: Request, res: 
       dealGroupId: item.dealGroupId || null,
       dealRole: item.dealRole || null,
     }));
-    const revalidatedItems = await revalidateDealLines(tx, existing.orderType || 'Dine In', incomingItems, null, { outletId: existing.outletId, buyer: { phone: existing.customerPhone, uid: existing.customerUid } });
+    const revalidatedItems = await revalidateDealLines(tx, existing.orderType || 'Dine In', incomingItems, null, { outletId: existing.outletId, buyer: { customerId: await findLoyaltyCustomerId(prisma, existing.customerPhone), phone: existing.customerPhone, uid: existing.customerUid } });
     const itemsToCreate = revalidatedItems.map((item) => ({
       menuItemId: item.menuItemId || null,
       variantId: item.variantId || null,

@@ -24,7 +24,14 @@ interface LimitedDeal {
   customerGroups?: string[] | null;
 }
 
-export const GROUP_LABELS: Record<Segment, string> = { new: 'New', regular: 'Regular', vip: 'VIP', atRisk: 'At risk', lost: 'Lost' };
+export const GROUP_LABELS: Record<string, string> = {
+  new: 'New', regular: 'Regular', vip: 'VIP', atRisk: 'At risk', lost: 'Lost', corporate: 'Corporate', member: 'Loyalty members',
+};
+
+/** Groups that belong to a customer record, so a typed phone number is not proof: staff pick the customer, or they sign in. */
+const RECORD_GROUPS = ['corporate', 'member'];
+export const isRecordGroupDeal = (groups: string[] | null | undefined): boolean =>
+  !!groups?.length && groups.every((g) => RECORD_GROUPS.includes(g));
 
 /** The last ten digits, so "0300-1234567", "03001234567" and "+923001234567" are one person. */
 export function phoneKey(phone: string | null | undefined): string | null {
@@ -86,6 +93,25 @@ export async function buyerGroup(db: any, buyer: DealBuyer | undefined, outletId
   return segmentOf(pickCustomerStat(found, stats), new Date(), readCrmConfig(settings?.crmConfig));
 }
 
+/** Whether the buyer is in any of the deal's groups. The CRM groups read every order, so they are looked up last. */
+export async function buyerInGroups(db: any, groups: string[], buyer: DealBuyer | undefined, outletId: string | null): Promise<boolean> {
+  const customerId = buyer?.customerId;
+  if (customerId && groups.includes('corporate')) {
+    const customer = await db.customer.findUnique({ where: { id: customerId }, select: { customerType: true } });
+    if (customer?.customerType === 'corporate') return true;
+  }
+  if (customerId && outletId && groups.includes('member')) {
+    const [settings, member] = await Promise.all([
+      db.loyaltySettings.findFirst({ where: { outletId }, select: { enabled: true } }),
+      db.loyaltyMember.findUnique({ where: { customerId }, select: { id: true } }),
+    ]);
+    if (settings?.enabled && member) return true;
+  }
+  if (groups.every((g) => RECORD_GROUPS.includes(g))) return false;
+  const group = await buyerGroup(db, buyer, outletId);
+  return !!group && groups.includes(group);
+}
+
 export interface UseCheck {
   buyer?: DealBuyer;
   outletId?: string | null;
@@ -103,10 +129,9 @@ export async function dealUseBlock(db: any, deal: LimitedDeal, check: UseCheck):
   const groups = deal.customerGroups ?? [];
   const skipBuyer = !!check.preview && !isKnownBuyer(check.buyer);
   if (groups.length > 0 && !skipBuyer) {
-    const list = groups.map((g) => GROUP_LABELS[g as Segment] ?? g).join(' / ');
+    const list = groups.map((g) => GROUP_LABELS[g] ?? g).join(' / ');
     if (!isKnownBuyer(check.buyer)) return `This deal is for ${list} customers. Add the customer's phone first`;
-    const group = await buyerGroup(db, check.buyer, check.outletId ?? null);
-    if (!group || !groups.includes(group)) return `This deal is for ${list} customers`;
+    if (!(await buyerInGroups(db, groups, check.buyer, check.outletId ?? null))) return `This deal is for ${list} customers`;
   }
   if (deal.maxUses) {
     const used = await countUses(db, deal.id, { excludeOrderId: check.excludeOrderId });
