@@ -1350,6 +1350,7 @@ model LoyaltySettings {
   redeemRupeesPer100 Int     @default(10) // Rs. off for every 100 points redeemed
   minRedeemPoints    Int     @default(100)
   maxRedeemPercent   Int     @default(50) // most of a bill that points may pay
+  rewards            Json    @default("[]") // free items for points: [{ id, menuItemId, variantId, points }]
 
   // Relations
   outlet Outlet? @relation(fields: [outletId], references: [id])

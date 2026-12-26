@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 57 `*.test.ts` files (744 tests, 2026-12-26)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 57 `*.test.ts` files (748 tests, 2026-12-26)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1129,6 +1129,8 @@ Sales − GST − food cost − food loss − missing stock − cash short − e
 ## Order feedback (2026-12-26)
 - A signed-in website customer rates their own **completed website order, once, for 7 days** (`POST /website/orders/:id/feedback`). Rules and limits: backend `feedback/feedback.rules.ts`.
   `OrderStatusView.feedback` = `{ open, given, points }`; that view is public by link, so it never carries what the customer wrote.
+- **Free item for points (2026-12-26):** `LoyaltySettings.rewards` = `[{ id, menuItemId, variantId, points }]` per branch, set by the branch Admin in Settings → CRM ("Free items for points", max 12). An order sends only `rewardId` (staff `POST /orders`, website quote and order); `planReward` checks the balance and the server adds a normal line "<dish> (Free reward)" at Rs. 0, so stock, kitchen, receipt and food cost treat it like any dish. Its points go in `Order.loyaltyPointsRedeemed`, so cancel gives them back and the order's items can't be edited.
+- **A free reward is the order's one discount** (`rewardBlock`): refused with a deal, promo code, points money or any manual/item discount, and no Minimum Spend deal or first-order offer is added. It needs at least one paid item. On POS it is a cart line with `rewardId` (removed by itself when the customer changes or another discount is given); the website needs the SMS-verified phone. The Waiter Panel and QR ordering don't offer it yet.
 - **50 points for any rating** (`FEEDBACK_POINTS`), only where the branch has loyalty on. `LoyaltyTransaction.type = 'feedback'`; it counts for the tier (`EARNING` in `loyalty.service.ts`). Never tie points to stars or to Google reviews.
 - **Complaint** = 1-2 stars, a dish marked "Not good", or a ticked problem. Status: new -> (awaiting_approval) -> resolved. A Manager's refund, free item or discount waits for the branch Admin;
   a refusal reopens it. Every action is its own `FeedbackAction` row: that is the log, never overwrite one.

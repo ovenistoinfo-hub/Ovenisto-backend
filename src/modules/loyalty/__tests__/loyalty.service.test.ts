@@ -5,10 +5,12 @@ const db = vi.hoisted(() => ({
   loyaltyMember: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   loyaltyTransaction: { create: vi.fn() },
   loyaltySettings: { findFirst: vi.fn() },
+  foodMenuItem: { findMany: vi.fn() },
 }));
 vi.mock('../../../config/database.js', () => ({ prisma: db }));
 
-import { planRedemption, refundPointsForOrder, takePoints } from '../loyalty.service.js';
+import { readRewards, rewardBlock } from '../loyalty.helpers.js';
+import { planRedemption, planReward, refundPointsForOrder, takePoints } from '../loyalty.service.js';
 
 const settings = { enabled: true, pointsPerAmount: 1, amountPerPoint: 100, redeemRupeesPer100: 10, minRedeemPoints: 100, maxRedeemPercent: 50, tiers: [] };
 
@@ -92,5 +94,41 @@ describe('planRedemption', () => {
     db.loyaltySettings.findFirst.mockResolvedValue({ ...settings, enabled: false });
     balance(1000);
     await expect(planRedemption('c1', 'o', 100, 1000)).rejects.toThrow(/not switched on/);
+  });
+});
+
+describe('free item for points', () => {
+  const rewards = [{ id: 'r1', menuItemId: 'pizza', variantId: 'm', points: 500 }, { id: 'r2', menuItemId: 'cola', variantId: null, points: 100 }];
+  beforeEach(() => {
+    db.loyaltySettings.findFirst.mockResolvedValue({ ...settings, rewards });
+    db.foodMenuItem.findMany.mockResolvedValue([{ id: 'pizza', name: 'Pizza', image: null, variants: [{ id: 'm', name: 'Medium' }] }]);
+  });
+
+  it('gives the dish and size at Rs. 0 when the customer has the points', async () => {
+    db.loyaltyMember.findUnique.mockResolvedValue({ availablePoints: 500 });
+    expect(await planReward('c1', 'o', 'r1')).toEqual({
+      points: 500, line: { menuItemId: 'pizza', variantId: 'm', name: 'Pizza (Medium) (Free reward)', price: 0, qty: 1, discount: 0 },
+    });
+  });
+
+  it('refuses too few points, an unknown reward, a dish off the menu and a branch with points off', async () => {
+    db.loyaltyMember.findUnique.mockResolvedValue({ availablePoints: 499 });
+    await expect(planReward('c1', 'o', 'r1')).rejects.toThrow('needs 500 points');
+    await expect(planReward('c1', 'o', 'nope')).rejects.toThrow('no longer available');
+    await expect(planReward('c1', 'o', 'r2')).rejects.toThrow('no longer available');
+    db.loyaltySettings.findFirst.mockResolvedValue({ ...settings, rewards, enabled: false });
+    await expect(planReward('c1', 'o', 'r1')).rejects.toThrow('not switched on');
+  });
+
+  it('is the only discount on an order that has something to pay for', () => {
+    const plain = { paidItems: 1000, hasDeal: false, hasCode: false, pointsUsed: 0, discount: 0 };
+    expect(rewardBlock(plain)).toBeNull();
+    for (const other of [{ hasDeal: true }, { hasCode: true }, { pointsUsed: 100 }, { discount: 1 }]) expect(rewardBlock({ ...plain, ...other })).toContain('cannot be combined');
+    expect(rewardBlock({ ...plain, paidItems: 0 })).toContain('paid item');
+  });
+
+  it('drops broken stored rows and sorts by points', () => {
+    expect(readRewards([...rewards, { id: 'x' }, null]).map((r) => r.id)).toEqual(['r2', 'r1']);
+    expect(readRewards(undefined)).toEqual([]);
   });
 });

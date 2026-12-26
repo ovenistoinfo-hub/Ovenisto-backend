@@ -24,7 +24,8 @@ import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
 import { round2 } from '../deals/deal.pricing.js';
 import { computeCogs, splitOrderTotalByLine, orderUsedPaymentMethod, type CogsItem, type CogsRecipe } from '../reports/reports.helpers.js';
 import { sendPushToUser } from '../notifications/push.service.js';
-import { awardPointsForOrder, giveBackPoints, loadCustomerTier, planRedemption, recordRedemption, refundPointsForOrder, takePoints } from '../loyalty/loyalty.service.js';
+import { rewardBlock } from '../loyalty/loyalty.helpers.js';
+import { planReward, awardPointsForOrder, giveBackPoints, loadCustomerTier, planRedemption, recordRedemption, refundPointsForOrder, takePoints } from '../loyalty/loyalty.service.js';
 import { isOnlinePaid, onlinePaidEditBlock } from '../payments/payment.rules.js';
 
 // ── Enum conversion helpers ──
@@ -834,11 +835,11 @@ const createOrderInner = async (req: Request, res: Response): Promise<void> => {
   const {
     customerName, phone, customerId, type, subtotal, discount, tax, total,
     paymentMethod, tableNumber, deliveryAddress, riderId, staffName,
-    items, isFutureSale, scheduledDate, scheduledTime, futureNotes, advancePayment,
-    isUrgent, customerType, orderSource, cashApproved, dealCode, clientRequestId, reservationId, redeemPoints,
+    items: sentItems, isFutureSale, scheduledDate, scheduledTime, futureNotes, advancePayment,
+    isUrgent, customerType, orderSource, cashApproved, dealCode, clientRequestId, reservationId, redeemPoints, rewardId,
   } = req.body;
 
-  if (!items?.length) throw ApiError.badRequest('Order must have at least one item');
+  if (!sentItems?.length) throw ApiError.badRequest('Order must have at least one item');
   if (total === undefined || total === null) throw ApiError.badRequest('Total is required');
   const badMoney = invalidOrderMoney(req.body);
   if (badMoney) throw ApiError.badRequest(badMoney);
@@ -881,6 +882,11 @@ const createOrderInner = async (req: Request, res: Response): Promise<void> => {
   // booking, not the client), so Cash Hub credits the cashier only with what they collect now.
   const advanceReservation = await loadAdvanceReservation(reservationId, scope, null);
 
+  // A free item bought with points: a normal line at Rs. 0, so stock, kitchen, receipt and food cost treat it like any dish.
+  if (rewardId && !customerId) throw ApiError.badRequest('Add the customer first to use a free reward');
+  const rewardPlan = rewardId ? await planReward(customerId, scope, String(rewardId)) : null;
+  const items = rewardPlan ? [...sentItems, rewardPlan.line] : sentItems;
+
   const effectiveCashApproved = typeof cashApproved === 'boolean'
     ? cashApproved
     : (orderSource === 'waiter' ? false : true);
@@ -917,7 +923,15 @@ const createOrderInner = async (req: Request, res: Response): Promise<void> => {
   const itemsGross = revalidatedItems.reduce((s: number, i: any) => s + Number(i.price) * Number(i.qty), 0);
   const itemsDiscount = revalidatedItems.reduce((s: number, i: any) => s + Number(i.discount ?? 0), 0);
   const netItemsSubtotal = round2(itemsGross - itemsDiscount);
-  const orderDiscount = hasLineDeal ? null : await resolveOrderDiscount(prisma, {
+  if (rewardPlan) {
+    const blocked = rewardBlock({
+      paidItems: netItemsSubtotal, hasDeal: hasLineDeal, hasCode: Boolean(dealCode),
+      pointsUsed: Number(redeemPoints ?? 0) || 0, discount: Number(discount ?? 0) + itemsDiscount,
+    });
+    if (blocked) throw ApiError.badRequest(blocked);
+  }
+  // The reward is this order's one discount, so no Minimum Spend deal is added to it.
+  const orderDiscount = hasLineDeal || rewardPlan ? null : await resolveOrderDiscount(prisma, {
     enteredCode: dealCode,
     outletId: scope,
     orderType: type,
@@ -945,6 +959,7 @@ const createOrderInner = async (req: Request, res: Response): Promise<void> => {
     const manualForPoints = Number(discount ?? 0);
     pointsPlan = await planRedemption(customerId, scope, pointsRequested, round2(netItemsSubtotal - manualForPoints - (orderDiscount?.amount ?? 0)));
   }
+  if (rewardPlan) pointsPlan = { points: rewardPlan.points, rupees: 0 };
   const forceRecompute = Boolean(orderDiscount) || hasLineDeal || Boolean(pointsPlan);
   const manualDiscount = hasLineDeal ? 0 : Number(discount ?? 0);
   const finalDiscount = round2(manualDiscount + (orderDiscount?.amount ?? 0) + (pointsPlan?.rupees ?? 0));

@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import {
-  DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, countByTier, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
+  DEFAULT_LOYALTY_CONFIG, FREE_REWARD_SUFFIX, LoyaltyConfig, Reward, countByTier, maxRedeemablePoints, pointsForOrder, readRewards, readTiers, rupeesForPoints, tierFor,
 } from './loyalty.helpers.js';
 
 /** Transactions that add points a customer earned (they decide the tier); a refund only gives spent ones back. */
@@ -20,6 +20,42 @@ export async function loadLoyaltyConfig(outletId: string | null): Promise<Loyalt
     minRedeemPoints: row.minRedeemPoints,
     maxRedeemPercent: row.maxRedeemPercent,
     tiers: readTiers(row.tiers),
+    rewards: readRewards(row.rewards),
+  };
+}
+
+export interface RewardView extends Reward {
+  name: string;
+  image: string | null;
+}
+
+/** Rewards with their dish names. A dish that was removed, switched off or lost that size is left out. */
+export async function describeRewards(rewards: Reward[]): Promise<RewardView[]> {
+  if (rewards.length === 0) return [];
+  const dishes = await prisma.foodMenuItem.findMany({
+    where: { id: { in: rewards.map((r) => r.menuItemId) }, available: true },
+    select: { id: true, name: true, image: true, variants: { select: { id: true, name: true } } },
+  });
+  return rewards.flatMap((r) => {
+    const dish = dishes.find((d) => d.id === r.menuItemId);
+    const size = dish?.variants.find((v) => v.id === r.variantId);
+    if (!dish || (dish.variants.length > 0 && !size)) return [];
+    return [{ ...r, name: size ? `${dish.name} (${size.name})` : dish.name, image: dish.image }];
+  });
+}
+
+/** Checks that the customer can have this reward and returns the points it costs and its Rs. 0 order line. Throws a 400 with the reason. */
+export async function planReward(customerId: string, outletId: string | null, rewardId: string) {
+  const cfg = await loadLoyaltyConfig(outletId);
+  if (!cfg.enabled) throw ApiError.badRequest('Loyalty points are not switched on at this branch');
+  const [reward] = await describeRewards(cfg.rewards.filter((r) => r.id === rewardId));
+  if (!reward) throw ApiError.badRequest('This reward is no longer available');
+  const member = await prisma.loyaltyMember.findUnique({ where: { customerId }, select: { availablePoints: true } });
+  const available = member?.availablePoints ?? 0;
+  if (reward.points > available) throw ApiError.badRequest(`"${reward.name}" needs ${reward.points} points. This customer has ${available}`);
+  return {
+    points: reward.points,
+    line: { menuItemId: reward.menuItemId, variantId: reward.variantId, name: `${reward.name}${FREE_REWARD_SUFFIX}`, price: 0, qty: 1, discount: 0 },
   };
 }
 
@@ -115,6 +151,7 @@ export async function getCustomerLoyalty(customerId: string, outletId: string | 
     redeemRupeesPer100: cfg.redeemRupeesPer100,
     minRedeemPoints: cfg.minRedeemPoints,
     maxRedeemPercent: cfg.maxRedeemPercent,
+    rewards: cfg.enabled ? await describeRewards(cfg.rewards) : [],
   };
 }
 

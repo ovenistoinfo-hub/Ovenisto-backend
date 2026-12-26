@@ -171,10 +171,10 @@ export const getDeals = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerPhone, redeemPoints } = req.body;
+  const { outletId, orderType, items, dealCode, customerPhone, redeemPoints, rewardId } = req.body;
   
   const quote = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, preview: true,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId, preview: true,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
@@ -187,7 +187,7 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
 });
 
 export const createWebsiteOrder = asyncHandler(async (req: Request, res: Response) => {
-  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift, redeemPoints } = req.body;
+  const { outletId, orderType, items, dealCode, customerName, customerPhone, deliveryAddress, deliveryLocation, specialInstructions, clientRequestId, paymentChoice, gift, redeemPoints, rewardId } = req.body;
 
   if (clientRequestId) {
     const existing = await prisma.order.findFirst({
@@ -215,7 +215,7 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
   if (gift && !giftPhone) throw ApiError.badRequest("Enter a valid mobile number for the recipient (03XX-XXXXXXX)");
 
   const priced = await priceWebsiteCart(prisma, {
-    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0,
+    outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
     firstOrder: { uid: res.locals.customerUid ?? null, phone },
     verifiedPhone: res.locals.customerPhone ?? null,
@@ -477,6 +477,7 @@ export const getMyRewards = asyncHandler(async (req: Request, res: Response) => 
     nextTier: loyalty.nextTier,
     earnedLast12Months: loyalty.earnedLast12Months,
     redeemRupeesPer100: loyalty.redeemRupeesPer100,
+    rewards: loyalty.rewards,
     deals: live.map((d: any) => mapDealOutPublic(d, 'Delivery')),
   }));
 });
