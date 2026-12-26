@@ -1134,8 +1134,9 @@ Sales − GST − food cost − food loss − missing stock − cash short − e
 - Not built: dine-in and POS feedback, photos, video, voice notes, scratch card, lucky draw.
 
 ## Business overview page (2026-12-26)
-- Staff page `/business-overview` (permission `reports`), one call: `GET /reports/overview?from&to&beforeFrom&beforeTo`. It is built on `loadProfit`, the Net Profit loader, so both always agree. **Every figure is without GST**; the older
-  Dashboard sections still include it, so their sales are higher.
+- Staff page `/business-overview` (permission `reports`), one call: `GET /reports/overview?from&to&beforeFrom&beforeTo`. It is built on `loadProfit`, the Net Profit loader, so both always agree. **Every figure is without GST.**
+- **GST in the Dashboard (owner, 2026-12-26):** a report that shows profit starts from `netSale(order)` = total − tax and takes food cost from `soldFoodCost` (channel, category, top items, deals and the deal page, staff, outlet,
+  Net Profit, Business overview), so they all agree. Reports about money received keep GST: Payment Method, Order Timing, Cash Hub, the Sales page. Each section says which it is.
 - Groupings: backend `reports/overview.rules.ts` (tested). The day starts at 6 AM. Self Order counts as dine in. Menu check = Kasavana and Smith: popular at 70% of an even share of plates, earns well at the average profit of a plate.
 - A dish without a recipe has an unknown food cost, not 0: its profit shows as a dash and it stays out of the menu check.
 - "Today" is set against the same weekday last week, "Last 7 days" against the 7 before (`lib/comparePeriods.ts`). Labour cost is the salary paid in those days.
