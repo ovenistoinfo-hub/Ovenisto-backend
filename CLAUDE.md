@@ -192,7 +192,7 @@ plus a body explaining _why_ the change was made when that is not obvious.
 - **`ApiError` style is per-file, not global.** Some controllers use the constructor
   `throw new ApiError('msg', 404)`; others use statics `ApiError.notFound('msg')`. Match whatever the
   file you're editing already uses — don't introduce the other style.
-- **`vitest` covers 55 `*.test.ts` files (727 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
+- **`vitest` covers 56 `*.test.ts` files (734 tests, 2026-12-24)**, all colocated in a module's `__tests__/` dir,
   all pure-logic unit tests against exported helpers with mocked `Request` objects — never a real
   DB/Prisma call or an actual Express handler invocation. A file named `*.controller.test.ts` can
   still just be testing one pure exported helper, not real controller/integration/DB testing —
@@ -1123,3 +1123,12 @@ Sales − GST − food cost − food loss − missing stock − cash short − e
 - `MenuItemModifier.qty` / `variantConfig[].qty` is what one portion of an add-on takes, also in the ingredient's unit; the form converts before saving. An order's `modifierIds[].qty` counts portions.
   Left at the default 1, one portion takes a whole KG.
 - Self-order (QR) orders don't store `modifierIds`, so their add-ons take no stock yet.
+
+## Order feedback (2026-12-26)
+- A signed-in website customer rates their own **completed website order, once, for 7 days** (`POST /website/orders/:id/feedback`). Rules and limits: backend `feedback/feedback.rules.ts`.
+  `OrderStatusView.feedback` = `{ open, given, points }`; that view is public by link, so it never carries what the customer wrote.
+- **50 points for any rating** (`FEEDBACK_POINTS`), only where the branch has loyalty on. `LoyaltyTransaction.type = 'feedback'`; it counts for the tier (`EARNING` in `loyalty.service.ts`). Never tie points to stars or to Google reviews.
+- **Complaint** = 1-2 stars, a dish marked "Not good", or a ticked problem. Status: new -> (awaiting_approval) -> resolved. A Manager's refund, free item or discount waits for the branch Admin;
+  a refusal reopens it. Every action is its own `FeedbackAction` row: that is the log, never overwrite one.
+- Staff page `/feedback` (permission `crm`), alert kind `complaint` (Admin, Manager). The money given is shown there and is **not** in Net Profit: a till refund already shows as cash short, a free item's food as food cost.
+- Not built: dine-in and POS feedback, photos, video, voice notes, scratch card, lucky draw.

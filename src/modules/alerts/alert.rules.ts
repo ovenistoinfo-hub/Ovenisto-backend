@@ -1,7 +1,7 @@
 /** Who hears about what. Pure, so the whole role table is tested without a database. */
 export const ALERT_KINDS = [
   'cash_difference', 'refund_due', 'big_discount',
-  'cancellation', 'website_order', 'kitchen_delay', 'delivery_returned',
+  'cancellation', 'website_order', 'kitchen_delay', 'delivery_returned', 'complaint',
   'low_stock', 'expiring', 'expired', 'purchase_request', 'demand',
   'booking', 'inquiry', 'leave', 'account_request', 'account_change',
 ] as const;
@@ -16,7 +16,7 @@ export const ROLE_ALERTS: Partial<Record<string, readonly AlertKind[]>> = {
   'Super Admin': ['cash_difference', 'refund_due', 'big_discount', 'delivery_returned', 'demand', 'leave', 'account_request', 'account_change'],
   Admin: ALERT_KINDS,
   Manager: [
-    'cash_difference', 'refund_due', 'big_discount', 'cancellation', 'website_order', 'kitchen_delay', 'low_stock', 'demand', 'booking', 'inquiry',
+    'cash_difference', 'refund_due', 'big_discount', 'cancellation', 'website_order', 'kitchen_delay', 'complaint', 'low_stock', 'demand', 'booking', 'inquiry',
   ],
   'Store Manager': ['low_stock', 'expiring', 'expired', 'demand'],
   'Kitchen Manager': ['kitchen_delay', 'expiring', 'expired'],

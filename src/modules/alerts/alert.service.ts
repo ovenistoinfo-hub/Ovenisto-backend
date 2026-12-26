@@ -1,5 +1,6 @@
 import { prisma } from '../../config/database.js';
 import { AWAITING_ACCEPTANCE_WHERE } from '../order/order.acceptance.js';
+import { reasonText } from '../feedback/feedback.rules.js';
 import { readRefundsDue } from '../payments/payment.service.js';
 import {
   KITCHEN_DELAY_MS, STALE_ORDER_MS, WEBSITE_WAIT_MS, batchWarning, cashDifferenceText, groupByWarehouse, handDiscount,
@@ -135,6 +136,24 @@ const SOURCES: Record<AlertKind, (c: Ctx) => Promise<Alert[]>> = {
       // No "returned at" is stored; the dispatch time is the closest.
       at: d.dispatchedAt ?? d.assignedAt, outletId: d.order.outletId,
     }));
+  },
+
+  async complaint({ me, outlet }) {
+    // A Manager answers complaints; what they offer the customer waits for the Admin.
+    const rows = await prisma.orderFeedback.findMany({
+      where: { ...outlet, status: me.role === 'Manager' ? 'new' : { in: ['new', 'awaiting_approval'] } },
+      include: { order: { select: { orderNumber: true, customerName: true } }, actions: { where: { decision: 'pending' }, take: 1 } },
+      orderBy: { createdAt: 'desc' }, take: PER_KIND,
+    });
+    return rows.map((f) => {
+      const ask = f.actions[0];
+      // The state is part of the id, so a complaint that comes back for approval rings again.
+      return one('complaint', `${f.id}:${ask?.id ?? f.status}`, {
+        title: ask ? `Approve Rs. ${Number(ask.cost).toLocaleString('en-US')} for ${f.order.orderNumber}?` : `Complaint on ${f.order.orderNumber}`,
+        detail: ask ? `${ask.byName}: ${ask.note}` : `${f.order.customerName ?? 'Customer'}, ${plural(f.overall, 'star')}. ${reasonText(f.reasons)}`,
+        at: ask?.createdAt ?? f.createdAt, outletId: f.outletId,
+      });
+    });
   },
 
   async low_stock({ me }) {

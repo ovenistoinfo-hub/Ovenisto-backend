@@ -1,8 +1,12 @@
+import type { Prisma } from '@prisma/client';
 import { prisma } from '../../config/database.js';
 import { ApiError } from '../../utils/ApiError.js';
 import {
   DEFAULT_LOYALTY_CONFIG, LoyaltyConfig, countByTier, maxRedeemablePoints, pointsForOrder, readTiers, rupeesForPoints, tierFor,
 } from './loyalty.helpers.js';
+
+/** Transactions that add points a customer earned (they decide the tier); a refund only gives spent ones back. */
+const EARNING = ['earn', 'feedback'];
 
 export async function loadLoyaltyConfig(outletId: string | null): Promise<LoyaltyConfig> {
   if (!outletId) return DEFAULT_LOYALTY_CONFIG;
@@ -28,7 +32,7 @@ const twelveMonthsAgo = (): Date => {
 /** Points earned in the last 12 months: what decides the tier (spending points never lowers it). */
 export async function pointsEarnedLast12Months(memberId: string): Promise<number> {
   const agg = await prisma.loyaltyTransaction.aggregate({
-    where: { memberId, type: 'earn', date: { gte: twelveMonthsAgo() } },
+    where: { memberId, type: { in: EARNING }, date: { gte: twelveMonthsAgo() } },
     _sum: { points: true },
   });
   return agg._sum.points ?? 0;
@@ -77,6 +81,20 @@ export async function awardPointsForOrder(orderId: string): Promise<void> {
   } catch (e) {
     console.error('[loyalty] could not award points for order', orderId, e);
   }
+}
+
+/**
+ * Points for rating an order, once per order. Call inside the transaction that saves the feedback: the unique
+ * [orderId, type] makes a repeat fail, and both are undone together.
+ */
+export async function giveFeedbackPoints(tx: Prisma.TransactionClient, order: { id: string; orderNumber: string; customerId: string }, points: number): Promise<void> {
+  const customer = await tx.customer.findUnique({ where: { id: order.customerId }, select: { phone: true } });
+  const member = await tx.loyaltyMember.upsert({
+    where: { customerId: order.customerId },
+    create: { customerId: order.customerId, phone: customer?.phone ?? null, totalPoints: points, availablePoints: points },
+    update: { totalPoints: { increment: points }, availablePoints: { increment: points } },
+  });
+  await tx.loyaltyTransaction.create({ data: { memberId: member.id, type: 'feedback', points, orderId: order.id, description: `Feedback on order ${order.orderNumber}` } });
 }
 
 /** A customer's points summary, read with the branch's rules. */
@@ -174,7 +192,7 @@ async function earnedLast12MonthsById(memberIds: string[]): Promise<Map<string, 
   if (memberIds.length === 0) return new Map();
   const rows = await prisma.loyaltyTransaction.groupBy({
     by: ['memberId'],
-    where: { memberId: { in: memberIds }, type: 'earn', date: { gte: twelveMonthsAgo() } },
+    where: { memberId: { in: memberIds }, type: { in: EARNING }, date: { gte: twelveMonthsAgo() } },
     _sum: { points: true },
   });
   return new Map(rows.map((r) => [r.memberId, r._sum.points ?? 0]));
@@ -205,5 +223,5 @@ export async function loyaltyOverview(customerIds: string[], outletId: string | 
     _sum: { points: true },
   });
   const sum = (t: string) => txs.find((x) => x.type === t)?._sum.points ?? 0;
-  return { tiers, members: members.length, earned: sum('earn'), spent: sum('redeem') - sum('refund') };
+  return { tiers, members: members.length, earned: EARNING.reduce((s, t) => s + sum(t), 0), spent: sum('redeem') - sum('refund') };
 }

@@ -9,6 +9,7 @@ import { loadBranchMealTypes } from '../menu/mealTimes.js';
 import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } from '../deals/deal.pricing.js';
 import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
 import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption, takePoints } from '../loyalty/loyalty.service.js';
+import { FEEDBACK_POINTS, feedbackBlock } from '../feedback/feedback.rules.js';
 import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
 import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
@@ -384,7 +385,7 @@ export const getWebsiteOrderStatus = asyncHandler(async (req: Request, res: Resp
   }
 
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(toOrderStatusView(order)));
+  res.json(ApiResponse.success(toOrderStatusView(order, await outletsWithPoints([order]))));
 });
 
 // The order status view, shared by /orders/:id/status and /my/orders.
@@ -393,9 +394,17 @@ const ORDER_STATUS_INCLUDE = {
   deliveries: { where: { status: { not: 'returned' } }, orderBy: { assignedAt: 'desc' }, take: 1 },
   outlet: { select: { name: true } },
   payments: { select: { id: true, status: true, amount: true, refundedAmount: true, paidAt: true } },
+  feedback: { select: { pointsGiven: true } },
 } satisfies Prisma.OrderInclude;
 
-function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER_STATUS_INCLUDE }>) {
+/** The outlets among these orders that give loyalty points. */
+async function outletsWithPoints(orders: { outletId: string | null }[]): Promise<Set<string>> {
+  const ids = [...new Set(orders.map((o) => o.outletId).filter((x): x is string => !!x))];
+  const rows = await prisma.loyaltySettings.findMany({ where: { outletId: { in: ids }, enabled: true }, select: { outletId: true } });
+  return new Set(rows.map((r) => r.outletId!));
+}
+
+function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER_STATUS_INCLUDE }>, withPoints: Set<string>) {
   const activeAssignmentStatus = order.deliveries.length > 0 ? order.deliveries[0].status : null;
   return {
     orderId: order.id,
@@ -405,7 +414,13 @@ function toOrderStatusView(order: Prisma.OrderGetPayload<{ include: typeof ORDER
     rejectionReason: order.rejectionReason,
     total: Number(order.total),
     deliveryFee: Number(order.deliveryFee || 0),
-    items: order.items.map(i => ({ name: i.name, qty: i.qty })),
+    items: order.items.map(i => ({ id: i.id, name: i.name, qty: i.qty })),
+    // This view is public by link, so it never carries what the customer wrote.
+    feedback: {
+      open: !feedbackBlock({ status: order.status, createdAt: order.createdAt, given: !!order.feedback }),
+      given: order.feedback ? { points: order.feedback.pointsGiven } : null,
+      points: order.customerId && order.outletId && withPoints.has(order.outletId) ? FEEDBACK_POINTS : 0,
+    },
     outletName: order.outlet?.name || 'Unknown',
     createdAt: order.createdAt,
     // A gift shows who it is for (never their phone) and the card message.
@@ -471,7 +486,8 @@ export const getMyWebsiteOrders = asyncHandler(async (req: Request, res: Respons
     take: 50,
   });
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(orders.map(toOrderStatusView)));
+  const withPoints = await outletsWithPoints(orders);
+  res.json(ApiResponse.success(orders.map((o) => toOrderStatusView(o, withPoints))));
 });
 
 /** The signed-in customer's own website order that is still waiting for its online payment. */
