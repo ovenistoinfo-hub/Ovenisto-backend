@@ -78,7 +78,7 @@ normal flow — see `db:push` under Commands.
 
 ### Deployment
 
-A deploy pushes the schema automatically: `railway.json` `preDeployCommand: ["npm run db:push"]` runs
+A deploy pushes the schema automatically: the Railway service's Pre-deploy command (`npm run db:push`, set in its Deploy settings; `railway.json` was removed 2026-12-26 because Railway stopped supporting it) runs
 `scripts/db-push.mjs` once per deploy, in a separate container with the service's env vars. If it fails
 the deploy doesn't proceed and the old build keeps serving. `npm start` / the Dockerfile `CMD` only run
 `node dist/index.js` (since 2026-10-08), so a wake from Railway Serverless sleep doesn't repeat the push. Socket.IO CORS additionally allows any `*.vercel.app` origin and
