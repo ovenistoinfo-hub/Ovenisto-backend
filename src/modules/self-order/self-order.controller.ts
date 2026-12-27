@@ -308,7 +308,10 @@ export const createSelfOrder = asyncHandler(async (req: Request, res: Response) 
   // Order-level discount (Promo Code / Minimum Spend) — fully server-derived,
   // same as everything else in this handler: self-order is public/
   // unauthenticated, so a client-sent discount amount is never trusted.
-  const orderDiscount = await resolveOrderDiscount(prisma, {
+  // One discount per order, as on POS and the website: a deal in the cart takes no promo code and no Minimum Spend.
+  const hasLineDeal = keyedItemsData.some((i: any) => !!i.dealId);
+  if (hasLineDeal && dealCode) throw ApiError.badRequest('Cannot apply a coupon — this order already has a deal applied');
+  const orderDiscount = hasLineDeal ? null : await resolveOrderDiscount(prisma, {
     enteredCode: dealCode,
     outletId: table.outletId,
     orderType: 'Dine In', // self-order is always dine-in
