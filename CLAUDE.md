@@ -1116,7 +1116,7 @@ Staff app: Settings → Website → "Website content" (Admin edits; Super Admin 
 - **Email goes through `utils/mail.ts`:** Resend's HTTPS API with `RESEND_API_KEY` + `MAIL_FROM`. Railway blocks SMTP below the Pro plan. Without them a hosted server answers 503. The website's reset uses it too.
 
 ## Net profit and break-even (2026-12-25)
-Sales − GST − food cost − food loss − missing stock − cash short − expenses − salaries (Payroll, on the day paid). Rules: backend `reports/profit.rules.ts`. Break-even = the last 30 days, `?breakEven=1`.
+Sales − GST − food cost − losses (food loss, missing stock, cash short, "Customer claims" expenses; 2026-12-27) − other expenses − salaries (Payroll, on the day paid). Rules: backend `reports/profit.rules.ts`. Break-even = the last 30 days, `?breakEven=1`.
 `Expense.date` and `Purchase.date` are dates without a time: never filter them with the PKT-shifted `parseDateRange`. Cash short comes from Cash Hub settlements only, not the register closing.
 
 ## Recipe and add-on units (2026-12-26)

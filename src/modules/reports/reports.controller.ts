@@ -17,7 +17,7 @@ import {
   type CogsRecipe, type CogsItem,
 } from './reports.helpers.js';
 import { groupSales, menuMatrix, overviewChannel, salesByHour } from './overview.rules.js';
-import { breakEven, netProfitFigures } from './profit.rules.js';
+import { breakEven, EXPENSE_CATEGORIES, netProfitFigures, splitExpenses } from './profit.rules.js';
 import { resolveOutletScope } from '../../middleware/outletScope.js';
 import { autoProcessExpiredBatches } from '../stock/autoExpiry.js';
 import { getActiveBalances } from '../cash-settlement/cash-settlement.service.js';
@@ -1094,7 +1094,7 @@ async function loadProfit(from: string, to: string, outletId: string | undefined
     prisma.order.findMany({
       where: { ...buildOrderWhere(gte, lte, outletId), status: COMPLETED as never, cashApproved: true },
       select: {
-        total: true, tax: true, type: true, createdAt: true,
+        total: true, tax: true, discount: true, type: true, createdAt: true,
         items: { where: { status: { not: 'cancelled' } }, select: { menuItemId: true, variantId: true, qty: true, price: true, discount: true, name: true } },
       },
     }),
@@ -1116,10 +1116,12 @@ async function loadProfit(from: string, to: string, outletId: string | undefined
     foodLoss: wasteRows.reduce((s, w) => s + Number(w.cost ?? 0), 0),
     stockMissing: -Number(counts._sum.totalVarianceValue ?? 0),
     cashShort: -Number(settlements._sum.cashDifference ?? 0),
-    expenses: expenseRows.reduce((s, e) => s + Number(e.amount), 0),
+    ...splitExpenses(expenseRows.map((e) => ({ category: e.category, amount: Number(e.amount) }))),
     salaries: Number(payouts._sum.finalPay ?? 0),
   });
-  return { figures, orders: orders.length, sold: orders, costOf, noRecipeIds, noRecipe, expenseRows, wasteRows, purchaseRows };
+  // `Order.discount` is the whole-order part only; a deal on a dish is on its line.
+  const discounts = Math.round(orders.reduce((s, o) => s + Number(o.discount) + o.items.reduce((t, i) => t + Number(i.discount ?? 0), 0), 0));
+  return { figures, discounts, orders: orders.length, sold: orders, costOf, noRecipeIds, noRecipe, expenseRows, wasteRows, purchaseRows };
 }
 
 const byName = (rows: { name: string; value: number }[]) => {
@@ -1138,7 +1140,9 @@ const BREAK_EVEN_DAYS = 30;
  *
  * The bottom line for the Dashboard, over whole days, outlet-scoped. The figures are in profit.rules.ts:
  *
- *   Net Profit = Sales − GST − COGS − Food Loss − stock missing − cash short − Expenses − Salaries
+ *   Net Profit = Sales − GST − COGS − losses (food, stock missing, cash short, customer claims) − Expenses − Salaries
+ *
+ * `expenses` leaves customer claims out, as they are in `losses`; `expenseByCategory` still lists them.
  *
  * getPnlReport and getDashboard still carry older, shorter formulas that no screen shows; this one is correct.
  *
@@ -1167,6 +1171,8 @@ export const getNetProfit = asyncHandler(async (req: Request, res: Response) => 
       to,
       orders: period.orders,
       ...period.figures,
+      /** Context only: sales are recorded after the discount, so taking it off again would count it twice. */
+      discounts: period.discounts,
       /** Context only — NOT subtracted from netProfit. See the handler doc-comment. */
       purchases: Math.round(period.purchaseRows.reduce((s, p) => s + Number(p.total ?? 0), 0)),
       expenseByCategory: byName(period.expenseRows.map((e) => ({ name: e.category ?? 'Uncategorized', value: Number(e.amount) }))),
@@ -1791,7 +1797,7 @@ export const getPurchasesBySupplier = asyncHandler(async (req: Request, res: Res
  *  getSalesByPaymentMethod zero-fill their own rows, so an inactive category still shows as
  *  Rs. 0 rather than being silently absent. "Uncategorized" is NOT in this list — like
  *  getNetProfit's own expenseByCategory map, it only appears when it has real activity. */
-const FIXED_EXPENSE_CATEGORIES = ['Utilities', 'Rent', 'Salary', 'Maintenance', 'Marketing', 'Misc'];
+const FIXED_EXPENSE_CATEGORIES = EXPENSE_CATEGORIES;
 
 /**
  * GET /api/reports/expenses-breakdown
