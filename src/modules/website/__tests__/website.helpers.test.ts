@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { computeDeliveryFee, normalizePkPhone, toWebsiteOrderStatus, WebsiteConfig, readWebsiteConfig, isAcceptingOrders, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, parseLocation, resolveDeliveryLocation, parseWebsiteBookingType, attachDealTags, preOrderSignature, parseBearerToken, isUnverifiedEmailAccount, parseHours, parseMealHours, inHoursWindow, isServedAt, format12h, pktMinuteNow, listMealTimes, parseFirstOrderDiscount, firstOrderDiscountAmount, firstOrderLabel, pktSlotToMs, advanceBlock, validateEventDate, pktDateStr } from '../website.helpers.js';
+import { isOpenAt, computeDeliveryFee, normalizePkPhone, toWebsiteOrderStatus, WebsiteConfig, readWebsiteConfig, isAcceptingOrders, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, parseLocation, resolveDeliveryLocation, parseWebsiteBookingType, attachDealTags, preOrderSignature, parseBearerToken, isUnverifiedEmailAccount, parseHours, parseMealHours, inHoursWindow, isServedAt, format12h, pktMinuteNow, listMealTimes, parseFirstOrderDiscount, firstOrderDiscountAmount, firstOrderLabel, pktSlotToMs, advanceBlock, validateEventDate, pktDateStr } from '../website.helpers.js';
 
 describe('website.helpers.ts', () => {
   const dummyConfig: WebsiteConfig = {
@@ -8,6 +8,7 @@ describe('website.helpers.ts', () => {
     freeDeliveryAbove: 1000,
     minOrder: 500,
     prepTimeMinutes: 30,
+    travelTimeMinutes: 20,
     reservationsEnabled: true,
     location: null,
     hours: null,
@@ -487,5 +488,24 @@ describe('normalizePkPhone for a Firebase phone claim', () => {
     expect(normalizePkPhone('+923001234567')).toBe('0300-1234567');
     expect(normalizePkPhone(undefined)).toBeNull();
     expect(normalizePkPhone('+14155550123')).toBeNull();
+  });
+});
+
+describe('isOpenAt', () => {
+  const late = { open: '10:00', close: '02:00' };
+  it('is closed in the morning before opening, open past midnight', () => {
+    expect(isOpenAt(late, 7 * 60 + 11)).toBe(false);
+    expect(isOpenAt(late, 10 * 60)).toBe(true);
+    expect(isOpenAt(late, 60)).toBe(true);
+    expect(isOpenAt(late, 2 * 60)).toBe(false);
+  });
+  it('a branch without hours is always open', () => expect(isOpenAt(null, 0)).toBe(true));
+});
+
+describe('travelTimeMinutes', () => {
+  it('is 20 until a branch sets it, and 0 is kept', () => {
+    expect(readWebsiteConfig({}).travelTimeMinutes).toBe(20);
+    expect(readWebsiteConfig({ travelTimeMinutes: 0 }).travelTimeMinutes).toBe(0);
+    expect(readWebsiteConfig({ travelTimeMinutes: 35 }).travelTimeMinutes).toBe(35);
   });
 });

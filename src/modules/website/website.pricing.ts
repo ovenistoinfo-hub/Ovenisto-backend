@@ -4,7 +4,7 @@ import { getActiveOutlet, getOutletSettings, isFirstWebsiteOrder, findLoyaltyCus
 import { rewardBlock } from '../loyalty/loyalty.helpers.js';
 import { type RewardView, getCustomerLoyalty, loadCustomerTier, planRedemption, planReward } from '../loyalty/loyalty.service.js';
 import { maxRedeemablePoints } from '../loyalty/loyalty.helpers.js';
-import { readWebsiteConfig, isAcceptingOrders } from './website.helpers.js';
+import { readWebsiteConfig, isAcceptingOrders, isOpenAt, pktMinuteNow } from './website.helpers.js';
 import { loadBranchMealTypes, assertServedAt } from '../menu/mealTimes.js';
 import { validateOrderStock } from '../order/order.controller.js';
 import { parsePrices, findSoldOutItem } from '../menu/publicMenu.js';
@@ -20,7 +20,8 @@ function round2(num: number): number {
 // on today's stock (the staff Reservations picker skips the check for the same reason). `stockHint` ends the
 // sold-out message.
 // `servedAt`: refuse a dish whose meal types (Breakfast, Lunch…) aren't served at that PKT minute; `hint`
-// ends the message. Deal lines are not meal-checked (a deal has its own days/time window).
+// ends the message. The dishes inside a deal are checked too: a deal has its own days/time window, its dishes
+// still can't be cooked before their meal starts.
 // `advance`: refuse a dish that must be ordered N hours ahead unless `bookingMs` (null = now) is far enough off.
 // `firstOrder`: the signed-in customer, for the branch's first-order offer (orders only, never bookings).
 export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: string, orderType: WebsiteBookingType, items: any[], dealCode?: string | null, checkStock?: boolean, stockHint?: string, servedAt?: { minute: number; hint: string }, advance?: { bookingMs: number | null; hint: string }, firstOrder?: { uid?: string | null; phone?: string | null }, verifiedPhone?: string | null, redeemPoints?: number, rewardId?: string, preview?: boolean }) {
@@ -168,6 +169,19 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
     
     const validatedDealItems = await revalidateDealLines(prisma, orderType, dealItems, customerTier, dealContext);
     
+    if (servedAt || advance) {
+      const dishes = await prisma.foodMenuItem.findMany({
+        where: { id: { in: validatedDealItems.map((d) => d.menuItemId).filter((id): id is string => !!id) } },
+        select: { name: true, mealTypeIds: true, advanceHours: true },
+      });
+      const mealTypes = servedAt ? await loadBranchMealTypes(prisma, outlet.id) : [];
+      for (const dish of dishes) {
+        if (servedAt) assertServedAt(dish, mealTypes, servedAt.minute, servedAt.hint);
+        const blocked = advance && advanceBlock(dish, advance.bookingMs, Date.now(), advance.hint);
+        if (blocked) throw ApiError.badRequest(blocked);
+      }
+    }
+
     for (const dItem of validatedDealItems) {
       const price = dItem.price ?? 0;
       const discount = dItem.discount ?? 0;
@@ -263,6 +277,8 @@ export async function priceWebsiteCart(prisma: PrismaClient, req: { outletId: st
   return {
     outlet,
     acceptingOrders,
+    /** False outside the branch's opening hours: it can only be ordered for later. */
+    openNow: isOpenAt(config.hours, pktMinuteNow()),
     itemsData: keyedItemsData,
     lines: linesOut,
     subtotal,

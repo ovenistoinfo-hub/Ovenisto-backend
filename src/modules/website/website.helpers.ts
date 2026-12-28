@@ -88,6 +88,8 @@ export interface WebsiteConfig {
   freeDeliveryAbove: number | null;
   minOrder: number;
   prepTimeMinutes: number;
+  /** Rider's way to the customer; with prepTimeMinutes it makes the "about X min" of a delivery. */
+  travelTimeMinutes: number;
   reservationsEnabled: boolean;
   location: { lat: number; lng: number } | null;
   /** Opening hours, 24h "HH:mm" PKT. A `close` at or before `open` means it closes after midnight. */
@@ -255,6 +257,7 @@ export function readWebsiteConfig(raw: unknown): WebsiteConfig {
     freeDeliveryAbove: null,
     minOrder: 0,
     prepTimeMinutes: 30,
+    travelTimeMinutes: 20,
     reservationsEnabled: false,
     location: null,
     hours: null,
@@ -289,17 +292,23 @@ export function readWebsiteConfig(raw: unknown): WebsiteConfig {
     prepTimeMinutes = parseNumber(obj.prepTime, defaults.prepTimeMinutes);
   }
 
+  const travelTimeMinutes = parseNumber(obj.travelTimeMinutes, defaults.travelTimeMinutes);
   const location = parseLocation(obj.location);
   const hours = parseHours(obj.hours);
   const mealHours = parseMealHours(obj.mealHours);
 
   const firstOrderDiscount = parseFirstOrderDiscount(obj.firstOrderDiscount);
 
-  return { enabled, deliveryFee, freeDeliveryAbove, minOrder, prepTimeMinutes, reservationsEnabled, location, hours, mealHours, onlinePayment, firstOrderDiscount };
+  return { enabled, deliveryFee, freeDeliveryAbove, minOrder, prepTimeMinutes, travelTimeMinutes, reservationsEnabled, location, hours, mealHours, onlinePayment, firstOrderDiscount };
 }
 
 export function isAcceptingOrders(params: { outletActive: boolean; onlineOrders: boolean; config: WebsiteConfig }): boolean {
   return params.outletActive && params.onlineOrders && params.config.enabled;
+}
+
+/** Inside the branch's opening hours; a branch without hours is always open. */
+export function isOpenAt(hours: WebsiteConfig['hours'], minute: number): boolean {
+  return !hours || inHoursWindow(hours, minute);
 }
 
 export function computeDeliveryFee(orderType: WebsiteBookingType, config: WebsiteConfig, taxableSubtotal: number): number {

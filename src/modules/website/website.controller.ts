@@ -24,7 +24,7 @@ import { toKitchenPostOut } from '../site-content/site-content.controller.js';
 const prisma = new PrismaClient();
 
 // Ends the message when a dish can't be ordered now (outside its meal time, or it must be booked ahead).
-const ORDER_NOW_HINT = 'Remove it from your cart, or pre-order it for later from Reservations.';
+const ORDER_NOW_HINT = 'Choose a date and time for it, or remove it from your cart.';
 // Ends the sold-out message: an order is for today; a booking for today is checked too, a later one isn't.
 const ORDER_STOCK_HINT = 'Remove it from your cart to order now, or book it for another day from Reservations.';
 const BOOKING_STOCK_HINT = 'Pick a later date, or remove it from your pre-order.';
@@ -104,6 +104,7 @@ export const getConfig = asyncHandler(async (req: Request, res: Response) => {
     freeDeliveryAbove: config.freeDeliveryAbove,
     minOrder: config.minOrder,
     prepTimeMinutes: config.prepTimeMinutes,
+    travelTimeMinutes: config.travelTimeMinutes,
     taxRate: settings?.taxRate != null ? Number(settings.taxRate) : 16,
     taxName: settings?.taxName ?? 'GST',
     currency: settings?.currency ?? 'Rs.',
@@ -176,6 +177,7 @@ export const quoteCart = asyncHandler(async (req: Request, res: Response) => {
   const quote = await priceWebsiteCart(prisma, {
     outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId, preview: true,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
+    advance: { bookingMs: null, hint: ORDER_NOW_HINT },
     // Signed in (optional on quotes): the first-order offer shows before the order is placed.
     firstOrder: { uid: res.locals.customerUid ?? null, phone: normalizePkPhone(customerPhone) },
     verifiedPhone: res.locals.customerPhone ?? null,
@@ -217,12 +219,16 @@ export const createWebsiteOrder = asyncHandler(async (req: Request, res: Respons
   const priced = await priceWebsiteCart(prisma, {
     outletId, orderType, items, dealCode, stockHint: ORDER_STOCK_HINT, redeemPoints: redeemPoints ?? 0, rewardId,
     servedAt: { minute: pktMinuteNow(), hint: ORDER_NOW_HINT },
+    advance: { bookingMs: null, hint: ORDER_NOW_HINT },
     firstOrder: { uid: res.locals.customerUid ?? null, phone },
     verifiedPhone: res.locals.customerPhone ?? null,
   });
 
   if (!priced.acceptingOrders) {
     throw ApiError.conflict('This branch is not taking online orders right now');
+  }
+  if (!priced.openNow) {
+    throw ApiError.conflict('This branch is closed right now. Choose a date and time to order for later.');
   }
   if (!priced.meetsMinOrder) {
     throw ApiError.badRequest(`Minimum order for delivery is Rs. ${priced.minOrder}`);

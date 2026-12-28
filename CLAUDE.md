@@ -1149,3 +1149,11 @@ Sales − GST − food cost − losses (food loss, missing stock, cash short, "C
 ## Stock count and QR add-ons
 - **Stock count (2026-12-26):** staff page `/stock/count` ("Stock count", permission `stock`); `GET/POST /stock/takes`, rules in `stock/stock.count.ts`. One POST = one finished count of ONE warehouse: only the ingredients sent change, each `WarehouseStock` is set to the count, `Ingredient.currentStock` moves by the difference, missing stock leaves `StockBatch` first to expire first. The difference is worked out against the stock at the moment of saving, under a row lock. Its value (purchase price) is the "missing stock" line of Net Profit. Warehouses per role are the same as Wastage & damage. The old start/complete pair, which overwrote the chain-wide stock, is gone. Half-typed counts stay in localStorage per warehouse.
 - **QR orders carry `modifierIds` (2026-12-26)**, so their add-ons take stock like POS and website orders.
+
+## Ordering for later, closed hours, slow-cooked dishes (2026-12-28, client voice notes)
+- **An order for now is refused** (`POST /website/orders`) when the branch is outside its opening hours (409; the quote still prices and says `openNow: false`), when a dish **or a dish inside a
+  deal** isn't served at that minute, or when a dish has `advanceHours` (400, quote too). Older notes saying deal lines aren't meal-checked, or that a normal order takes an `advanceHours` dish any time, are out of date.
+- **Checkout's "When" (branch `redesign`)**: as soon as possible (`prepTimeMinutes` + `travelTimeMinutes` for delivery; the second is staff Settings → Website, default 20) or a date and time. **Later is a
+  reservation** (`POST /website/reservations` with the cart as pre-order), not an order: the branch confirms it, cash only, no promo code, points, first-order offer or gift. `needsLater` / `leadHours` in
+  `useCartSummary` and `useBranchOpen` decide when "now" is off; the server checks it again.
+- QR table orders still don't check the meal time of dishes inside a deal.
