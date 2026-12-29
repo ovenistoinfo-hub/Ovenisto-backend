@@ -89,12 +89,12 @@ websiteRouter.post('/quote', quoteLimiter, optionalWebsiteCustomer, validateRequ
 websiteRouter.post('/orders', orderLimiter, requireWebsiteCustomer, validateRequest({ body: createOrderSchema }), createWebsiteOrder);
 websiteRouter.post('/orders/:id/pay', orderLimiter, requireWebsiteCustomer, payWebsiteOrder);
 websiteRouter.post('/orders/:id/pay-cash', orderLimiter, requireWebsiteCustomer, payCashWebsiteOrder);
-websiteRouter.get('/orders/:id/status', readLimiter, getWebsiteOrderStatus);
+websiteRouter.get('/orders/:id/status', readLimiter, optionalWebsiteCustomer, getWebsiteOrderStatus);
 websiteRouter.post('/orders/:id/feedback', orderLimiter, requireWebsiteCustomer, validateRequest({ body: feedbackSchema }), createFeedback);
 
 websiteRouter.post('/reservations/quote', quoteLimiter, optionalWebsiteCustomer, validateRequest({ body: quoteReservationSchema }), quoteWebsiteReservation);
 websiteRouter.post('/reservations', reservationLimiter, requireWebsiteCustomer, validateRequest({ body: reservationSchema }), createWebsiteReservation);
-websiteRouter.get('/reservations/:id/status', readLimiter, getWebsiteReservationStatus);
+websiteRouter.get('/reservations/:id/status', readLimiter, optionalWebsiteCustomer, getWebsiteReservationStatus);
 
 websiteRouter.get('/my/orders', readLimiter, requireWebsiteCustomer, getMyWebsiteOrders);
 websiteRouter.get('/my/rewards', readLimiter, requireWebsiteCustomer, getMyRewards);

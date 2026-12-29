@@ -377,6 +377,34 @@ export function toWebsiteReservationStatus(status: string): string {
   }
 }
 
+type BillLine = { name: string; qty: number; price: unknown; discount?: unknown; modifiers?: string[] | null; dealName?: string | null };
+
+/** The lines of a customer's bill: what each one costs after its own deal saving (they add up to the subtotal). */
+export function billLines(lines: BillLine[]) {
+  return lines.map((l) => ({
+    name: l.name,
+    qty: l.qty,
+    amount: Math.round((Number(l.price) * l.qty - Number(l.discount ?? 0)) * 100) / 100,
+    modifiers: l.modifiers ?? [],
+    dealName: l.dealName ?? null,
+  }));
+}
+
+/**
+ * When an order for now reaches the customer: the rider's delivery time once delivered, else the promise made when it
+ * was placed (cooking, plus the rider's way). Null when there is nothing to say (cancelled, or finished without a time).
+ */
+export function orderDueAt(
+  order: { type: string; status: string; createdAt: Date },
+  deliveredAt: Date | null | undefined,
+  config: Pick<WebsiteConfig, 'prepTimeMinutes' | 'travelTimeMinutes'>,
+): { at: Date; estimated: boolean } | null {
+  if (order.status === 'CANCELLED') return null;
+  if (deliveredAt) return { at: deliveredAt, estimated: false };
+  if (order.status === 'COMPLETED') return null;
+  const minutes = config.prepTimeMinutes + (order.type === 'DELIVERY' ? config.travelTimeMinutes : 0);
+  return { at: new Date(order.createdAt.getTime() + minutes * 60_000), estimated: true };
+}
 
 export function resolveBranchContact(
   outlet: { address?: string | null; phone?: string | null; email?: string | null; city?: string | null },

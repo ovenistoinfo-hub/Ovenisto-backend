@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isOpenAt, computeDeliveryFee, normalizePkPhone, toWebsiteOrderStatus, WebsiteConfig, readWebsiteConfig, isAcceptingOrders, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, parseLocation, resolveDeliveryLocation, parseWebsiteBookingType, attachDealTags, preOrderSignature, parseBearerToken, isUnverifiedEmailAccount, parseHours, parseMealHours, inHoursWindow, isServedAt, format12h, pktMinuteNow, listMealTimes, parseFirstOrderDiscount, firstOrderDiscountAmount, firstOrderLabel, pktSlotToMs, advanceBlock, validateEventDate, pktDateStr } from '../website.helpers.js';
+import { billLines, orderDueAt, isOpenAt, computeDeliveryFee, normalizePkPhone, toWebsiteOrderStatus, WebsiteConfig, readWebsiteConfig, isAcceptingOrders, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, parseLocation, resolveDeliveryLocation, parseWebsiteBookingType, attachDealTags, preOrderSignature, parseBearerToken, isUnverifiedEmailAccount, parseHours, parseMealHours, inHoursWindow, isServedAt, format12h, pktMinuteNow, listMealTimes, parseFirstOrderDiscount, firstOrderDiscountAmount, firstOrderLabel, pktSlotToMs, advanceBlock, validateEventDate, pktDateStr } from '../website.helpers.js';
 
 describe('website.helpers.ts', () => {
   const dummyConfig: WebsiteConfig = {
@@ -21,6 +21,25 @@ describe('website.helpers.ts', () => {
     it('returns 0 for Take Away', () => {
       expect(computeDeliveryFee('Take Away', dummyConfig, 500)).toBe(0);
     });
+
+  describe('customer bill', () => {
+    it('charges each line after its deal saving', () => {
+      expect(billLines([{ name: 'Pizza', qty: 2, price: 1000, discount: 250.5, modifiers: ['Cheese'], dealName: 'Duo' }, { name: 'Cola', qty: 1, price: '120' }])).toEqual([
+        { name: 'Pizza', qty: 2, amount: 1749.5, modifiers: ['Cheese'], dealName: 'Duo' },
+        { name: 'Cola', qty: 1, amount: 120, modifiers: [], dealName: null },
+      ]);
+    });
+    it('promises cooking plus travel, then shows the real delivery time', () => {
+      const createdAt = new Date('2026-12-29T14:00:00Z');
+      const at = (type: string, status: string, delivered?: Date) => orderDueAt({ type, status, createdAt }, delivered, dummyConfig);
+      expect(at('DELIVERY', 'PENDING')).toEqual({ at: new Date('2026-12-29T14:50:00Z'), estimated: true });
+      expect(at('TAKE_AWAY', 'PREPARING')).toEqual({ at: new Date('2026-12-29T14:30:00Z'), estimated: true });
+      const done = new Date('2026-12-29T14:41:00Z');
+      expect(at('DELIVERY', 'COMPLETED', done)).toEqual({ at: done, estimated: false });
+      expect(at('TAKE_AWAY', 'COMPLETED')).toBeNull();
+      expect(at('DELIVERY', 'CANCELLED')).toBeNull();
+    });
+  });
 
   describe('resolveBranchContact', () => {
     const out = { address: 'Out Addr', phone: 'Out Phone', email: 'out@email', city: 'Out City' };

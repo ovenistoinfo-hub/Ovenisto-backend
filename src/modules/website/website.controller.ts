@@ -10,7 +10,7 @@ import { isDealCurrentlyValid, isDealAvailableForChannel, mapDealOutPublic } fro
 import { getActiveOutlet, getOutletSettings, findOrCreateWebsiteCustomer, findLoyaltyCustomerId } from './website.service.js';
 import { getCustomerLoyalty, giveBackPoints, loadCustomerTier, recordRedemption, takePoints } from '../loyalty/loyalty.service.js';
 import { FEEDBACK_POINTS, feedbackBlock } from '../feedback/feedback.rules.js';
-import { WEBSITE_ORDER_TYPES, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
+import { WEBSITE_ORDER_TYPES, billLines, orderDueAt, readWebsiteConfig, isAcceptingOrders, WebsiteOrderType, WebsiteBookingType, parseWebsiteBookingType, normalizePkPhone, toWebsiteOrderStatus, validateReservationSlot, toWebsiteReservationStatus, resolveBranchContact, resolveDeliveryLocation, pktMinuteNow, toMinutes, listMealTimes, attachDealTags, preOrderSignature, pktSlotToMs, pktDateStr, validateEventDate, type DealTaggedLine, type PreOrderLineLike } from './website.helpers.js';
 import { priceWebsiteCart } from './website.pricing.js';
 import { buyerInGroups, createOrderWithinDealLimits, isRecordGroupDeal } from '../deals/deal.limits.js';
 import { emitOrderEvent } from '../../socket.js';
@@ -396,14 +396,38 @@ export const getWebsiteOrderStatus = asyncHandler(async (req: Request, res: Resp
   }
 
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(toOrderStatusView(order, await outletsWithPoints([order]))));
+  const settings = order.outletId ? await getOutletSettings(order.outletId) : null;
+  const bill = {
+    branch: billBranch(order.outlet, settings, order.outletId),
+    customer: billCustomer(res, order.customerUid, { name: order.customerName, phone: order.phone, address: order.deliveryAddress }),
+    items: billLines(order.items),
+    subtotal: Number(order.subtotal),
+    discount: Number(order.discount),
+    discountName: order.appliedDealName,
+    tax: Number(order.tax),
+    advancePaid: Number(order.advancePayment),
+    paidVia: order.paymentMethod === 'Pending' ? null : order.paymentMethod,
+    due: orderDueAt(order, order.deliveries[0]?.deliveredAt, readWebsiteConfig(settings?.websiteConfig)),
+  };
+  res.json(ApiResponse.success({ ...toOrderStatusView(order, await outletsWithPoints([order])), bill }));
 });
+
+/** The branch at the top of a bill, as on the POS receipt. */
+function billBranch(outlet: { address: string | null; phone: string | null } | null, settings: Awaited<ReturnType<typeof getOutletSettings>>, outletId: string | null) {
+  const { address, phone } = resolveBranchContact(outlet ?? {}, settings, outletId ?? '');
+  return { address, phone };
+}
+
+/** Status pages open for anyone with the link, so the name, phone and address go only to the account that ordered. */
+function billCustomer<T>(res: Response, ownerUid: string | null, details: T): T | null {
+  return ownerUid && res.locals.customerUid === ownerUid ? details : null;
+}
 
 // The order status view, shared by /orders/:id/status and /my/orders.
 const ORDER_STATUS_INCLUDE = {
   items: { where: { status: 'active' } },
   deliveries: { where: { status: { not: 'returned' } }, orderBy: { assignedAt: 'desc' }, take: 1 },
-  outlet: { select: { name: true } },
+  outlet: { select: { name: true, address: true, phone: true } },
   payments: { select: { id: true, status: true, amount: true, refundedAmount: true, paidAt: true } },
   feedback: { select: { pointsGiven: true } },
 } satisfies Prisma.OrderInclude;
@@ -750,11 +774,24 @@ export const getWebsiteReservationStatus = asyncHandler(async (req: Request, res
   }
 
   res.setHeader('Cache-Control', 'no-store');
-  res.json(ApiResponse.success(toReservationStatusView(reservation)));
+  const lines = Array.isArray(reservation.preOrderItems) ? reservation.preOrderItems as unknown as Parameters<typeof billLines>[0] : [];
+  const bill = lines.length > 0 ? {
+    branch: billBranch(reservation.outlet, reservation.outletId ? await getOutletSettings(reservation.outletId) : null, reservation.outletId),
+    customer: billCustomer(res, reservation.customerUid, { name: reservation.customerName, phone: reservation.customerPhone, address: reservation.deliveryAddress }),
+    items: billLines(lines),
+    subtotal: Number(reservation.subtotal),
+    discount: Number(reservation.discount),
+    discountName: null,
+    tax: Number(reservation.tax),
+    advancePaid: Number(reservation.advancePaid),
+    paidVia: null,
+    due: { at: new Date(pktSlotToMs(reservation.date.toISOString().slice(0, 10), reservation.time)), estimated: false },
+  } : null;
+  res.json(ApiResponse.success({ ...toReservationStatusView(reservation), deliveryFee: Number(reservation.deliveryFee), bill }));
 });
 
 // The booking status view, shared by /reservations/:id/status and /my/reservations.
-const RESERVATION_STATUS_INCLUDE = { outlet: { select: { name: true } } } satisfies Prisma.ReservationInclude;
+const RESERVATION_STATUS_INCLUDE = { outlet: { select: { name: true, address: true, phone: true } } } satisfies Prisma.ReservationInclude;
 
 function toReservationStatusView(reservation: Prisma.ReservationGetPayload<{ include: typeof RESERVATION_STATUS_INCLUDE }>) {
   return {
