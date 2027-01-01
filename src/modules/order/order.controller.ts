@@ -2446,6 +2446,7 @@ export const deleteOrder = asyncHandler(async (req: Request, res: Response) => {
   if (!existing) throw ApiError.notFound('Order not found');
   const scope = resolveOutletScope(req);
   if (scope && existing.outletId !== scope) throw ApiError.notFound('Order not found');
+  if (await prisma.taxInvoice.count({ where: { orderId: existing.id } })) throw ApiError.conflict('This bill was reported to the tax authority, so it can only be cancelled');
   await prisma.order.delete({ where: { id: req.params.id } });
   if (existing.tableNumber && (existing.type === 'DINE_IN' || existing.type === 'SELF_ORDER')) {
     await updateTableStatusForOrder(prisma, existing.outletId, existing.tableNumber, req.user);

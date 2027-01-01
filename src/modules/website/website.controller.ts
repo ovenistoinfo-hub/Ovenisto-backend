@@ -19,6 +19,7 @@ import { emitReservationEvent } from '../../socket.js';
 import { mapOrderOut, generateOrderNumber } from '../order/order.controller.js';
 import { safepayConfig, startPayment, switchToCash, refreshPaymentOrders, returnOriginOf, apiBaseOf } from '../payments/payment.service.js';
 import { toPaymentView, toPaymentLike, ONLINE_ORIGIN_MESSAGE } from '../payments/payment.rules.js';
+import { printedTax } from '../tax/tax.service.js';
 import { toKitchenPostOut } from '../site-content/site-content.controller.js';
 
 const prisma = new PrismaClient();
@@ -408,6 +409,7 @@ export const getWebsiteOrderStatus = asyncHandler(async (req: Request, res: Resp
     advancePaid: Number(order.advancePayment),
     paidVia: order.paymentMethod === 'Pending' ? null : order.paymentMethod,
     due: orderDueAt(order, order.deliveries[0]?.deliveredAt, readWebsiteConfig(settings?.websiteConfig)),
+    taxInvoice: await printedTax(order),
   };
   res.json(ApiResponse.success({ ...toOrderStatusView(order, await outletsWithPoints([order])), bill }));
 });

@@ -54,6 +54,7 @@ model Outlet {
   outletIngredientSuppliers OutletIngredientSupplier[]
   cashSettlements  CashSettlement[]
   network          BranchNetwork?
+  taxIntegration   TaxIntegration?
   feedback         OrderFeedback[]
 
   dueToMain Decimal @default(0) @db.Decimal(10, 2)
@@ -76,6 +77,52 @@ model BranchNetwork {
   outlet Outlet @relation(fields: [outletId], references: [id], onDelete: Cascade)
 
   @@map("branch_networks")
+}
+
+/// How a branch reports its bills to the sales tax authority of its area. No row = not connected.
+/// Its own table because GET /settings is public.
+model TaxIntegration {
+  outletId  String    @id
+  authority String    @default("pra") @db.VarChar(10) // pra (Punjab); others when a branch opens there
+  mode      String    @default("off") @db.VarChar(10) // off | test | live
+  posId     String    @default("") @db.VarChar(20)
+  /// Sealed (auth.twofactor sealSecret); never sent back to the app.
+  token     String?
+  /// Service code of a restaurant in the Punjab schedule.
+  pctCode   String    @default("98012000") @db.VarChar(8)
+  /// Bills from here on are reported. Kept when the branch is switched off, so a gap is filled when it is back on.
+  testSince DateTime?
+  liveSince DateTime?
+  updatedAt DateTime  @updatedAt
+
+  outlet Outlet @relation(fields: [outletId], references: [id], onDelete: Cascade)
+
+  @@map("tax_integrations")
+}
+
+/// One message to the tax authority. A reported bill can't be edited there: a change is a credit (type 3) plus a new one.
+model TaxInvoice {
+  id           String    @id @default(uuid())
+  orderId      String
+  outletId     String
+  mode         String    @db.VarChar(10) // test | live
+  seq          Int
+  type         Int // 1 new, 3 credit
+  usin         String    @db.VarChar(50)
+  total        Decimal   @db.Decimal(10, 2)
+  payload      Json
+  status       String    @default("pending") @db.VarChar(10) // pending | rejected | sent
+  fiscalNumber String?   @db.VarChar(50)
+  error        String?   @db.VarChar(300)
+  createdAt    DateTime  @default(now())
+  sentAt       DateTime?
+
+  // Restrict: an order that was reported must not disappear.
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@unique([orderId, mode, seq])
+  @@index([outletId, mode, status])
+  @@map("tax_invoices")
 }
 
 enum UserRole {
@@ -961,6 +1008,7 @@ model Order {
   kitchenDealProgress  OrderKitchenDealProgress[]
   payments             OrderPayment[]
   feedback             OrderFeedback?
+  taxInvoices          TaxInvoice[]
   settlement           CashSettlement?        @relation(fields: [settlementId], references: [id])
   cashierSettlement    CashSettlement?        @relation("CashierSettledOrders", fields: [cashierSettlementId], references: [id])
   riderSettlement      CashSettlement?        @relation("RiderSettledOrders", fields: [riderSettlementId], references: [id])

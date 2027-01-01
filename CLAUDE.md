@@ -1156,3 +1156,23 @@ Sales − GST − food cost − losses (food loss, missing stock, cash short, "C
   reservation** (`POST /website/reservations` with the cart as pre-order), not an order: the branch confirms it, cash only, no promo code, points, first-order offer or gift. `needsLater` / `leadHours` in
   `useCartSummary` and `useBranchOpen` decide when "now" is off; the server checks it again.
 - QR table orders still don't check the meal time of dishes inside a deal.
+
+## Sales tax authority (PRA)
+
+Built 2027-01-01, tested only against a local stand-in: no PRA test POS ID yet.
+
+- **Which authority:** restaurant sales tax belongs to the province: PRA in Punjab, FBR in Islamabad, SRB in Sindh. Only PRA is built. Another one = its own file beside `pra.ts` and a choice of
+  `TaxIntegration.authority`; branches in the same province only need their own POS ID and token.
+- **PRA's documents:** https://e.pra.punjab.gov.pk/templates/POS_COMPONENT_and_eIMS_User_Manual.pdf and `Technical_Specification_Software_Fiscal_Device_1.2_PRA.pdf`. Cloud API `ims.pral.com.pk/ims/{sandbox|production}/api/Live/PostData`,
+  Bearer token. Production needs our server IP allowed by PRA (`eims@pra.punjab.gov.pk`), so Railway needs static outbound IPs (Pro plan).
+- **Backend `modules/tax`:** `pra.ts` (the invoice, PRA's answer, sending), `tax.rules.ts` (what is due), `tax.service.ts`, `tax.routes.ts` (`/api/tax`). Tables `TaxIntegration` (sealed token; no row = off) and `TaxInvoice`.
+- **No order screen knows about tax.** `reportAfterOrderChange` (routes/index.ts) runs after every successful change to orders; `sweep` then works out from the orders which bills PRA lacks. A new way to pay an order needs
+  nothing, but a new route prefix that changes orders must be added to `TOUCHES_ORDERS`.
+- A bill is due when it is paid or COMPLETED. A changed total or a cancel = a credit (type 3, `RefUSIN`), then a new invoice. USIN = order number, then `-2`, `-3`. A retry uses the same USIN.
+- No timers: a waiting bill goes with the next order, with the print screen, or "Send again". After a failed connection it rests 60 s. A refused bill is rebuilt only by "Send again".
+- PRA's number has more digits than a JS number: read it from the text (`readAnswer`), keep it a string.
+- Off is for the whole branch and is written in the activity log; bills made meanwhile are sent when it is live again. **Never add a way to leave out a single bill.**
+- A reported order can't be deleted (409; the relation is `Restrict`).
+- **Open questions for PRA / the accountant:** is the delivery fee taxed (sent as a 0% line now); one POS ID for the whole branch or one per counter; the lower rate for card/wallet payments (reported as 8% since July 2026):
+  the system still has one rate per branch.
+- Local test: `PRA_API_BASE=http://127.0.0.1:9098` points the server at a stand-in.

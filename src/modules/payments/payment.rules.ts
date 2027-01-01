@@ -17,7 +17,7 @@ export const ONLINE_ORIGIN_MESSAGE = 'Online payment has to be started from the 
 export const PAID_ONLINE_EDIT_MESSAGE =
   "This order was paid online: its payment method can't change and its total can't go above what was paid. Add extra items as a new order.";
 
-const isUnpaidMethod = (pm: string | null | undefined) => {
+export const isUnpaidMethod = (pm: string | null | undefined) => {
   const v = (pm ?? '').trim().toLowerCase();
   return v === '' || v === 'pending' || v === 'unpaid';
 };

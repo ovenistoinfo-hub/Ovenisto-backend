@@ -48,6 +48,7 @@ import { paymentsRouter } from '../modules/payments/payment.routes.js';
 import { siteContentRouter } from '../modules/site-content/site-content.routes.js';
 import { cashSettlementRouter } from '../modules/cash-settlement/cash-settlement.routes.js';
 import { dealRouter } from '../modules/deals/deal.routes.js';
+import { reportAfterOrderChange, taxRouter } from '../modules/tax/tax.routes.js';
 import { notificationRouter } from '../modules/notifications/notification.routes.js';
 
 const router = Router();
@@ -120,6 +121,9 @@ router.get('/', (_req: Request, res: Response) => {
 // ============================================
 // MODULE ROUTES (To be added in each phase)
 // ============================================
+
+router.use(reportAfterOrderChange);
+router.use('/tax', taxRouter);
 
 // Phase 1: Authentication & Users
 router.use('/auth', authRoutes);
