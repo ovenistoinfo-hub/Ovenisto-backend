@@ -21,6 +21,7 @@ import { SALES_ROLES } from './order.access.js';
 import { isTrackedAdvance } from '../reservations/reservation.advance.js';
 import { revalidateDealLines, resolveOrderDiscount, withDealItemKeys } from '../deals/deal.revalidate.js';
 import { createOrderWithinDealLimits } from '../deals/deal.limits.js';
+import { generateOrderNumber } from './order.number.js';
 import { round2 } from '../deals/deal.pricing.js';
 import { computeCogs, splitOrderTotalByLine, orderUsedPaymentMethod, type CogsItem, type CogsRecipe } from '../reports/reports.helpers.js';
 import { sendPushToUser } from '../notifications/push.service.js';
@@ -213,31 +214,6 @@ export function mapOrderOut(order: any): any {
       updatedAt: p.updatedAt,
     })),
   };
-}
-
-// ── Order Number Generation ──
-
-export async function generateOrderNumber(): Promise<string> {
-  // Highest existing order number instead of a full COUNT(*) on every create
-  // (the count scans the whole table and only grows). The dedup loop below
-  // still guards against gaps and collisions.
-  const latest = await prisma.order.findFirst({
-    orderBy: { createdAt: 'desc' },
-    select: { orderNumber: true },
-  });
-  const parsed = latest ? parseInt(latest.orderNumber.replace(/\D/g, ''), 10) : 0;
-  // If the newest order carries the exhaustion fallback (`ORD-<6-digit timestamp>`)
-  // its number is meaningless as a sequence position — fall back to COUNT(*) so we
-  // don't cascade into the timestamp fallback on every subsequent order.
-  const lastN = Number.isFinite(parsed) && parsed < 99999 ? parsed : await prisma.order.count();
-  let n = lastN + 1;
-  while (n <= 99999) {
-    const candidate = `ORD-${String(n).padStart(3, '0')}`;
-    const exists = await prisma.order.findUnique({ where: { orderNumber: candidate } });
-    if (!exists) return candidate;
-    n++;
-  }
-  return `ORD-${Date.now().toString().slice(-6)}`;
 }
 
 /** Reports whether ANY of an order's items matches an active kitchen's

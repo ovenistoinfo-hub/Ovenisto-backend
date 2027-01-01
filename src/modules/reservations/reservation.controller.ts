@@ -7,6 +7,7 @@ import { resolveOutletScope, resolveCreateOutlet } from '../../middleware/outlet
 import { emitOrderEvent, emitReservationEvent } from '../../socket.js';
 import { revalidateDealLines, type IncomingOrderItem } from '../deals/deal.revalidate.js';
 import { assertDealUsesAfterWrite } from '../deals/deal.limits.js';
+import { saveWithOrderNumber } from '../order/order.number.js';
 import { findLoyaltyCustomerId } from '../website/website.service.js';
 import { isTrackedAdvance, advanceStampOnCreate, advanceChangesOnUpdate, advanceDeleteBlock } from './reservation.advance.js';
 
@@ -202,7 +203,7 @@ export const convertReservationToOrder = asyncHandler(async (req: Request, res: 
   const { id } = req.params;
   const scope = resolveOutletScope(req);
 
-  const { order, updatedRes } = await prisma.$transaction(async (tx) => {
+  const { order, updatedRes } = await saveWithOrderNumber((orderNumber) => prisma.$transaction(async (tx) => {
     const existing = await tx.reservation.findUnique({ where: { id } });
     if (!existing) throw ApiError.notFound('Reservation not found');
     if (scope && existing.outletId !== scope) throw ApiError.notFound('Reservation not found');
@@ -216,9 +217,6 @@ export const convertReservationToOrder = asyncHandler(async (req: Request, res: 
         return { order: existingOrder, updatedRes: existing };
       }
     }
-
-    const count = await tx.order.count();
-    const orderNumber = `ORD-${String(count + 1).padStart(5, '0')}`;
 
     const typeMap: Record<string, any> = {
       'Dine In': 'DINE_IN',
@@ -324,7 +322,7 @@ export const convertReservationToOrder = asyncHandler(async (req: Request, res: 
     return { order, updatedRes };
     // Deal revalidation adds several queries; Prisma's default 5 s cut this off (P2028) when tested
     // against the Railway DB over the public proxy. Same headroom as the other multi-step transactions.
-  }, { timeout: 30000 });
+  }, { timeout: 30000 }));
 
   emitReservationEvent('reservation:updated', mapReservation(updatedRes), [updatedRes.outletId]);
   emitOrderEvent('order:created', order);

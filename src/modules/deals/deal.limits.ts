@@ -5,6 +5,7 @@
 import { ApiError } from '../../utils/ApiError.js';
 import { getCustomerStatsMap, pickCustomerStat } from '../customer/customer.stats.js';
 import { readCrmConfig, segmentOf, type Segment } from '../crm/crm.helpers.js';
+import { saveWithOrderNumber } from '../order/order.number.js';
 
 const PKT_MS = 5 * 60 * 60 * 1000;
 
@@ -149,14 +150,17 @@ export async function dealUseBlock(db: any, deal: LimitedDeal, check: UseCheck):
 }
 
 /** `order.create` that keeps a limited deal within its limit; an order with no deal is written as before. */
-export async function createOrderWithinDealLimits(db: any, args: any): Promise<any> {
-  const items: any[] = args.data.items?.create ?? [];
-  if (!args.data.appliedDealId && !items.some((i) => i.dealId)) return db.order.create(args);
-  return db.$transaction(async (tx: any) => {
-    const order = await tx.order.create(args);
-    await assertDealUsesAfterWrite(tx, order.id);
-    return order;
-  }, { timeout: 30000 });
+export async function createOrderWithinDealLimits(db: any, input: any): Promise<any> {
+  const items: any[] = input.data.items?.create ?? [];
+  return saveWithOrderNumber((orderNumber) => {
+    const args = { ...input, data: { ...input.data, orderNumber } };
+    if (!input.data.appliedDealId && !items.some((i) => i.dealId)) return db.order.create(args);
+    return db.$transaction(async (tx: any) => {
+      const order = await tx.order.create(args);
+      await assertDealUsesAfterWrite(tx, order.id);
+      return order;
+    }, { timeout: 30000 });
+  }, input.data.orderNumber);
 }
 
 /**

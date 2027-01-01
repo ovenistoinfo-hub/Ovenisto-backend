@@ -1176,3 +1176,5 @@ Built 2027-01-01, tested only against a local stand-in: no PRA test POS ID yet.
 - **Open questions for PRA / the accountant:** is the delivery fee taxed (sent as a 0% line now); one POS ID for the whole branch or one per counter; the lower rate for card/wallet payments (reported as 8% since July 2026):
   the system still has one rate per branch.
 - Local test: `PRA_API_BASE=http://127.0.0.1:9098` points the server at a stand-in.
+
+- **Order numbers (2027-01-01):** save every order through `saveWithOrderNumber` (`order/order.number.ts`; `createOrderWithinDealLimits` already does). Two orders made at once read the same next number; the loser is saved again under the one after. Never count rows for a number: after a delete it is already taken.

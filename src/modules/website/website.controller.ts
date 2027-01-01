@@ -16,7 +16,8 @@ import { buyerInGroups, createOrderWithinDealLimits, isRecordGroupDeal } from '.
 import { emitOrderEvent } from '../../socket.js';
 import { mapReservation } from '../reservations/reservation.controller.js';
 import { emitReservationEvent } from '../../socket.js';
-import { mapOrderOut, generateOrderNumber } from '../order/order.controller.js';
+import { mapOrderOut } from '../order/order.controller.js';
+import { generateOrderNumber } from '../order/order.number.js';
 import { safepayConfig, startPayment, switchToCash, refreshPaymentOrders, returnOriginOf, apiBaseOf } from '../payments/payment.service.js';
 import { toPaymentView, toPaymentLike, ONLINE_ORIGIN_MESSAGE } from '../payments/payment.rules.js';
 import { printedTax } from '../tax/tax.service.js';
